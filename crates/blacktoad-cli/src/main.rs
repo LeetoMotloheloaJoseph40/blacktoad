@@ -139,7 +139,9 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         // `blacktoad ... | head` closing the pipe early is not an error.
-        Err(BlackToadError::Output(e)) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(BlackToadError::Output(e)) if e.kind() == io::ErrorKind::BrokenPipe => {
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             report_error(&e, choice);
             ExitCode::from(e.exit_status().code())
@@ -173,12 +175,18 @@ fn report_error(e: &BlackToadError, choice: ColorChoice) {
 fn run(cli: &Cli, out: &mut dyn Write) -> Result<()> {
     match &cli.command {
         Command::Version => Ok(blacktoad_report::write_version(out)?),
-        Command::Rules(RulesArgs { command: RulesCommand::List(args) }) => match args.format {
+        Command::Rules(RulesArgs {
+            command: RulesCommand::List(args),
+        }) => match args.format {
             FormatArg::Text => {
                 blacktoad_report::write_banner(out)?;
                 Ok(blacktoad_report::write_rules_table(out, rules::RULES)?)
             }
-            FormatArg::Json => Ok(writeln!(out, "{}", blacktoad_report::rules_json(rules::RULES)?)?),
+            FormatArg::Json => Ok(writeln!(
+                out,
+                "{}",
+                blacktoad_report::rules_json(rules::RULES)?
+            )?),
         },
         Command::Scan(args) => scan(args, out),
         Command::Audit(args) => audit(args, out),
@@ -189,7 +197,11 @@ fn scan(args: &ScanArgs, out: &mut dyn Write) -> Result<()> {
     let found = match (&args.file, &args.path) {
         (Some(file), None) => discovery::discover_file(file)?,
         (None, Some(path)) => discovery::discover_path(path)?,
-        _ => return Err(BlackToadError::InvalidInput("specify exactly one of --file or --path".into())),
+        _ => {
+            return Err(BlackToadError::InvalidInput(
+                "specify exactly one of --file or --path".into(),
+            ))
+        }
     };
     let dialect: Option<Dialect> = args.dialect.map(Into::into);
     let unavailable = BlackToadError::NotImplemented {
@@ -203,7 +215,11 @@ fn scan(args: &ScanArgs, out: &mut dyn Write) -> Result<()> {
             blacktoad_report::write_discovery(out, &found, dialect)?;
         }
         FormatArg::Json => {
-            writeln!(out, "{}", blacktoad_report::discovery_json(&found, dialect, &unavailable.to_string())?)?;
+            writeln!(
+                out,
+                "{}",
+                blacktoad_report::discovery_json(&found, dialect, &unavailable.to_string())?
+            )?;
         }
     }
     // Never report "no findings" when nothing was analysed.

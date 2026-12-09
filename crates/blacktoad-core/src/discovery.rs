@@ -38,7 +38,15 @@ impl Discovery {
     }
 }
 
-const SKIPPED_DIRS: [&str; 7] = [".git", "target", "node_modules", "__pycache__", ".venv", "venv", ".tox"];
+const SKIPPED_DIRS: [&str; 7] = [
+    ".git",
+    "target",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".tox",
+];
 
 pub fn kind_for(path: &Path) -> Option<SourceKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -50,7 +58,10 @@ pub fn kind_for(path: &Path) -> Option<SourceKind> {
 }
 
 fn io_err(path: &Path, source: std::io::Error) -> BlackToadError {
-    BlackToadError::Io { path: path.display().to_string(), source }
+    BlackToadError::Io {
+        path: path.display().to_string(),
+        source,
+    }
 }
 
 /// Validate a single file given with `--file`.
@@ -68,7 +79,12 @@ pub fn discover_file(path: &Path) -> Result<Discovery> {
             path.display()
         ))
     })?;
-    Ok(Discovery { files: vec![SourceFile { path: path.to_path_buf(), kind }] })
+    Ok(Discovery {
+        files: vec![SourceFile {
+            path: path.to_path_buf(),
+            kind,
+        }],
+    })
 }
 
 /// Recursively collect `.sql` and `.py` files under `root` (or accept a single
@@ -91,7 +107,9 @@ pub fn discover_path(root: &Path) -> Result<Discovery> {
             }
         };
         for entry in entries.flatten() {
-            let Ok(file_type) = entry.file_type() else { continue };
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
             let path = entry.path();
             if file_type.is_symlink() {
                 continue;
@@ -173,7 +191,10 @@ mod tests {
         assert_eq!(discover_file(&t.0.join("q.sql")).unwrap().files.len(), 1);
         assert!(discover_file(&t.0.join("q.txt")).is_err());
         assert!(discover_file(&t.0).is_err());
-        assert!(matches!(discover_file(&t.0.join("missing.sql")), Err(BlackToadError::Io { .. })));
+        assert!(matches!(
+            discover_file(&t.0.join("missing.sql")),
+            Err(BlackToadError::Io { .. })
+        ));
     }
 
     #[cfg(unix)]

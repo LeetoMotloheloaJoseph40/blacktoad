@@ -74,8 +74,14 @@ mod tests {
 
     #[test]
     fn not_implemented_maps_to_its_own_status() {
-        let e = BlackToadError::NotImplemented { feature: "x", milestone: "M2" };
+        let e = BlackToadError::NotImplemented {
+            feature: "x",
+            milestone: "M2",
+        };
         assert_eq!(e.exit_status(), ExitStatus::NotImplemented);
-        assert_eq!(BlackToadError::InvalidInput("bad".into()).exit_status(), ExitStatus::Failure);
+        assert_eq!(
+            BlackToadError::InvalidInput("bad".into()).exit_status(),
+            ExitStatus::Failure
+        );
     }
 }

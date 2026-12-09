@@ -28,7 +28,11 @@ fn severity_style(s: Severity) -> Style {
         Severity::Info => AnsiColor::Cyan,
     };
     let style = Style::new().fg_color(Some(color.into()));
-    if s == Severity::Critical { style.bold() } else { style }
+    if s == Severity::Critical {
+        style.bold()
+    } else {
+        style
+    }
 }
 
 pub fn write_banner(w: &mut dyn Write) -> io::Result<()> {
@@ -40,13 +44,22 @@ pub fn write_banner(w: &mut dyn Write) -> io::Result<()> {
 pub fn write_version(w: &mut dyn Write) -> io::Result<()> {
     write_banner(w)?;
     writeln!(w, "blacktoad {VERSION}")?;
-    writeln!(w, "platform: {}-{}", std::env::consts::OS, std::env::consts::ARCH)?;
+    writeln!(
+        w,
+        "platform: {}-{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )?;
     writeln!(w, "status:   {DEVELOPMENT_STAGE}")
 }
 
 pub fn write_rules_table(w: &mut dyn Write, rules: &[RuleInfo]) -> io::Result<()> {
     let bold = Style::new().bold();
-    writeln!(w, "{bold}{:<11}{:<10}{:<15}{}{bold:#}", "ID", "SEVERITY", "STATUS", "TITLE")?;
+    writeln!(
+        w,
+        "{bold}{:<11}{:<10}{:<15}TITLE{bold:#}",
+        "ID", "SEVERITY", "STATUS"
+    )?;
     for r in rules {
         let sev = severity_style(r.default_severity);
         let status = match r.status {
@@ -62,8 +75,16 @@ pub fn write_rules_table(w: &mut dyn Write, rules: &[RuleInfo]) -> io::Result<()
             r.title
         )?;
     }
-    let implemented = rules.iter().filter(|r| r.status == RuleStatus::Implemented).count();
-    writeln!(w, "\n{} rules catalogued, {} implemented", rules.len(), implemented)
+    let implemented = rules
+        .iter()
+        .filter(|r| r.status == RuleStatus::Implemented)
+        .count();
+    writeln!(
+        w,
+        "\n{} rules catalogued, {} implemented",
+        rules.len(),
+        implemented
+    )
 }
 
 pub fn rules_json(rules: &[RuleInfo]) -> Result<String, serde_json::Error> {
@@ -81,7 +102,11 @@ fn dialect_label(d: Option<Dialect>) -> String {
     }
 }
 
-pub fn write_discovery(w: &mut dyn Write, d: &Discovery, dialect: Option<Dialect>) -> io::Result<()> {
+pub fn write_discovery(
+    w: &mut dyn Write,
+    d: &Discovery,
+    dialect: Option<Dialect>,
+) -> io::Result<()> {
     writeln!(w, "Scan target")?;
     writeln!(w, "  SQL files:    {}", d.count(SourceKind::Sql))?;
     writeln!(w, "  Python files: {}", d.count(SourceKind::Python))?;
@@ -97,7 +122,11 @@ pub fn write_discovery(w: &mut dyn Write, d: &Discovery, dialect: Option<Dialect
 
 /// JSON emitted when files were discovered but analysis is unavailable. The
 /// `status` field makes it impossible to mistake this for a clean scan.
-pub fn discovery_json(d: &Discovery, dialect: Option<Dialect>, reason: &str) -> Result<String, serde_json::Error> {
+pub fn discovery_json(
+    d: &Discovery,
+    dialect: Option<Dialect>,
+    reason: &str,
+) -> Result<String, serde_json::Error> {
     let files: Vec<Value> = d
         .files
         .iter()
@@ -154,7 +183,10 @@ mod tests {
     fn discovery_output_caps_long_listings() {
         let d = Discovery {
             files: (0..25)
-                .map(|i| SourceFile { path: PathBuf::from(format!("f{i}.sql")), kind: SourceKind::Sql })
+                .map(|i| SourceFile {
+                    path: PathBuf::from(format!("f{i}.sql")),
+                    kind: SourceKind::Sql,
+                })
                 .collect(),
         };
         let mut w = plain();
@@ -167,7 +199,9 @@ mod tests {
 
     #[test]
     fn discovery_json_never_looks_like_a_clean_scan() {
-        let v: Value = serde_json::from_str(&discovery_json(&Discovery::default(), None, "why").unwrap()).unwrap();
+        let v: Value =
+            serde_json::from_str(&discovery_json(&Discovery::default(), None, "why").unwrap())
+                .unwrap();
         assert_eq!(v["status"], "analysis_unavailable");
         assert_eq!(v["dialect"], Value::Null);
     }

@@ -43,7 +43,10 @@ fn rules_list_shows_all_ten_rules() {
 
 #[test]
 fn rules_list_json_is_valid() {
-    let o = bin().args(["rules", "list", "--format", "json"]).output().unwrap();
+    let o = bin()
+        .args(["rules", "list", "--format", "json"])
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(0));
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(v["rules"].as_array().unwrap().len(), 10);
@@ -63,13 +66,19 @@ fn scan_requires_file_or_path() {
 
 #[test]
 fn scan_rejects_file_and_path_together() {
-    let o = bin().args(["scan", "--file", "a.sql", "--path", "."]).output().unwrap();
+    let o = bin()
+        .args(["scan", "--file", "a.sql", "--path", "."])
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(2));
 }
 
 #[test]
 fn scan_missing_file_is_a_clear_error() {
-    let o = bin().args(["scan", "--file", "does-not-exist.sql"]).output().unwrap();
+    let o = bin()
+        .args(["scan", "--file", "does-not-exist.sql"])
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(2));
     assert!(stderr(&o).contains("error:"));
     assert!(stderr(&o).contains("does-not-exist.sql"));
@@ -78,7 +87,12 @@ fn scan_missing_file_is_a_clear_error() {
 #[test]
 fn scan_unsupported_extension_is_rejected() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    let o = bin().arg("scan").arg("--file").arg(manifest).output().unwrap();
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(manifest)
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(2));
     assert!(stderr(&o).contains("unsupported file type"));
 }
@@ -86,9 +100,12 @@ fn scan_unsupported_extension_is_rejected() {
 #[test]
 fn scan_never_claims_a_clean_result_while_analysis_is_missing() {
     let o = bin()
-        .arg("scan").arg("--path").arg(fixtures())
+        .arg("scan")
+        .arg("--path")
+        .arg(fixtures())
         .args(["--dialect", "postgres"])
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(3));
     let out = stdout(&o);
     assert!(out.contains("SQL files:    2"), "{out}");
@@ -100,9 +117,12 @@ fn scan_never_claims_a_clean_result_while_analysis_is_missing() {
 #[test]
 fn scan_json_reports_unavailable_status() {
     let o = bin()
-        .arg("scan").arg("--path").arg(fixtures())
+        .arg("scan")
+        .arg("--path")
+        .arg(fixtures())
         .args(["--format", "json"])
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(3));
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(v["status"], "analysis_unavailable");
@@ -112,9 +132,16 @@ fn scan_json_reports_unavailable_status() {
 #[test]
 fn audit_redacts_password_everywhere() {
     let o = bin()
-        .args(["audit", "--database", "postgres", "--url", "postgres://u:hunter2@h/db"])
+        .args([
+            "audit",
+            "--database",
+            "postgres",
+            "--url",
+            "postgres://u:hunter2@h/db",
+        ])
         .env_remove("BLACKTOAD_DATABASE_URL")
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(3));
     assert!(!stdout(&o).contains("hunter2"));
     assert!(!stderr(&o).contains("hunter2"));
@@ -124,8 +151,15 @@ fn audit_redacts_password_everywhere() {
 #[test]
 fn audit_rejects_scheme_mismatch_without_leaking() {
     let o = bin()
-        .args(["audit", "--database", "postgres", "--url", "mysql://u:hunter2@h/db"])
-        .output().unwrap();
+        .args([
+            "audit",
+            "--database",
+            "postgres",
+            "--url",
+            "mysql://u:hunter2@h/db",
+        ])
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(2));
     assert!(!stderr(&o).contains("hunter2"));
 }
@@ -135,7 +169,8 @@ fn audit_reads_url_from_environment() {
     let o = bin()
         .args(["audit", "--database", "mysql"])
         .env("BLACKTOAD_DATABASE_URL", "mysql://u:envsecret@h/db")
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(3));
     assert!(!stdout(&o).contains("envsecret"));
 }
@@ -144,6 +179,7 @@ fn audit_reads_url_from_environment() {
 fn audit_missing_sqlite_file_is_rejected() {
     let o = bin()
         .args(["audit", "--database", "sqlite", "--url", "no/such/app.db"])
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(2));
 }

@@ -25,16 +25,76 @@ pub struct RuleInfo {
 /// The rule catalogue. Statuses must only change to `Implemented` in the same
 /// change that adds the detection logic and its tests.
 pub const RULES: &[RuleInfo] = &[
-    RuleInfo { id: "BT-SQL-001", title: "Untrusted-looking string interpolation in SQL execution", default_severity: Severity::High, status: RuleStatus::Planned, milestone: "M4" },
-    RuleInfo { id: "BT-SQL-002", title: "SQL string concatenation at execution", default_severity: Severity::High, status: RuleStatus::Planned, milestone: "M4" },
-    RuleInfo { id: "BT-SQL-003", title: "Dynamic SQL in stored procedures", default_severity: Severity::Medium, status: RuleStatus::Planned, milestone: "M3" },
-    RuleInfo { id: "BT-SQL-004", title: "Tautological SQL predicate", default_severity: Severity::Medium, status: RuleStatus::Planned, milestone: "M3" },
-    RuleInfo { id: "BT-SQL-005", title: "Multiple SQL statements in one execution context", default_severity: Severity::Medium, status: RuleStatus::Planned, milestone: "M3" },
-    RuleInfo { id: "BT-SQL-006", title: "Unsafe SQL identifier interpolation", default_severity: Severity::High, status: RuleStatus::Planned, milestone: "M4" },
-    RuleInfo { id: "BT-SQL-007", title: "SQL placeholder mismatch", default_severity: Severity::Low, status: RuleStatus::Planned, milestone: "M4" },
-    RuleInfo { id: "BT-SQL-008", title: "Potentially unparameterised user-controlled value", default_severity: Severity::Medium, status: RuleStatus::Planned, milestone: "M4" },
-    RuleInfo { id: "BT-SQL-009", title: "Suspicious dynamic SQL construction", default_severity: Severity::Medium, status: RuleStatus::Planned, milestone: "M4" },
-    RuleInfo { id: "BT-SQL-010", title: "Unsupported or unrecognised SQL syntax", default_severity: Severity::Info, status: RuleStatus::Planned, milestone: "M3" },
+    RuleInfo {
+        id: "BT-SQL-001",
+        title: "Untrusted-looking string interpolation in SQL execution",
+        default_severity: Severity::High,
+        status: RuleStatus::Planned,
+        milestone: "M4",
+    },
+    RuleInfo {
+        id: "BT-SQL-002",
+        title: "SQL string concatenation at execution",
+        default_severity: Severity::High,
+        status: RuleStatus::Planned,
+        milestone: "M4",
+    },
+    RuleInfo {
+        id: "BT-SQL-003",
+        title: "Dynamic SQL in stored procedures",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Planned,
+        milestone: "M3",
+    },
+    RuleInfo {
+        id: "BT-SQL-004",
+        title: "Tautological SQL predicate",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Planned,
+        milestone: "M3",
+    },
+    RuleInfo {
+        id: "BT-SQL-005",
+        title: "Multiple SQL statements in one execution context",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Planned,
+        milestone: "M3",
+    },
+    RuleInfo {
+        id: "BT-SQL-006",
+        title: "Unsafe SQL identifier interpolation",
+        default_severity: Severity::High,
+        status: RuleStatus::Planned,
+        milestone: "M4",
+    },
+    RuleInfo {
+        id: "BT-SQL-007",
+        title: "SQL placeholder mismatch",
+        default_severity: Severity::Low,
+        status: RuleStatus::Planned,
+        milestone: "M4",
+    },
+    RuleInfo {
+        id: "BT-SQL-008",
+        title: "Potentially unparameterised user-controlled value",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Planned,
+        milestone: "M4",
+    },
+    RuleInfo {
+        id: "BT-SQL-009",
+        title: "Suspicious dynamic SQL construction",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Planned,
+        milestone: "M4",
+    },
+    RuleInfo {
+        id: "BT-SQL-010",
+        title: "Unsupported or unrecognised SQL syntax",
+        default_severity: Severity::Info,
+        status: RuleStatus::Planned,
+        milestone: "M3",
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static RuleInfo> {
@@ -42,7 +102,10 @@ pub fn find(id: &str) -> Option<&'static RuleInfo> {
 }
 
 pub fn implemented_count() -> usize {
-    RULES.iter().filter(|r| r.status == RuleStatus::Implemented).count()
+    RULES
+        .iter()
+        .filter(|r| r.status == RuleStatus::Implemented)
+        .count()
 }
 
 #[cfg(test)]

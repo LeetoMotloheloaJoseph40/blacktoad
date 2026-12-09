@@ -5,7 +5,15 @@
 pub const MASK: &str = "****";
 
 const SENSITIVE_KEYS: [&str; 9] = [
-    "password", "passwd", "pwd", "pass", "secret", "token", "sslpassword", "sslkey", "apikey",
+    "password",
+    "passwd",
+    "pwd",
+    "pass",
+    "secret",
+    "token",
+    "sslpassword",
+    "sslkey",
+    "apikey",
 ];
 
 const DELIMS: [char; 4] = [' ', ';', '&', '?'];

@@ -17,12 +17,19 @@ pub struct ValidatedConnection {
 pub fn validate_connection(database: Dialect, url: &str) -> Result<ValidatedConnection> {
     let url = url.trim();
     if url.is_empty() {
-        return Err(BlackToadError::InvalidInput("the database URL is empty".into()));
+        return Err(BlackToadError::InvalidInput(
+            "the database URL is empty".into(),
+        ));
     }
     let redacted = redact_connection_string(url);
 
     match database {
-        Dialect::Postgres => require_scheme(url, &redacted, &["postgres://", "postgresql://"], "postgres")?,
+        Dialect::Postgres => require_scheme(
+            url,
+            &redacted,
+            &["postgres://", "postgresql://"],
+            "postgres",
+        )?,
         Dialect::MySql => require_scheme(url, &redacted, &["mysql://"], "mysql")?,
         Dialect::Sqlite => {
             let path = url

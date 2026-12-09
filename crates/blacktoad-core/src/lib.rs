@@ -1,0 +1,24 @@
+//! Shared foundation for BlackToad: domain types, errors, the rule catalogue,
+//! source discovery and connection-string handling.
+//!
+//! This crate has no knowledge of SQL parsing or database drivers, so static
+//! analysis stays independent of any database connection.
+
+pub mod connection;
+pub mod dialect;
+pub mod discovery;
+pub mod error;
+pub mod finding;
+pub mod redact;
+pub mod rules;
+
+pub use dialect::Dialect;
+pub use error::{BlackToadError, ExitStatus, Result};
+pub use finding::{Confidence, Finding, Severity};
+
+/// Crate version, shared by every crate in the workspace.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Honest description of how complete this build is. Updated at each milestone.
+pub const DEVELOPMENT_STAGE: &str =
+    "pre-release, Milestone 1 (CLI foundation); SQL and Python analysis are not implemented yet";

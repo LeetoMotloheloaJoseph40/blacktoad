@@ -1,0 +1,11 @@
+[package]
+name = "blacktoad-rules"
+description = "BlackToad rules crate (implementation arrives in a later milestone)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+blacktoad-core.workspace = true

@@ -116,7 +116,7 @@ pub fn discover_path(root: &Path) -> Result<Discovery> {
             }
             if file_type.is_dir() {
                 let name = entry.file_name();
-                let skip = name.to_str().map_or(false, |n| SKIPPED_DIRS.contains(&n));
+                let skip = name.to_str().is_some_and(|n| SKIPPED_DIRS.contains(&n));
                 if !skip {
                     pending.push(path);
                 }

@@ -97,8 +97,31 @@ fn scan_unsupported_extension_is_rejected() {
     assert!(stderr(&o).contains("unsupported file type"));
 }
 
+fn count_files(dir: &std::path::Path, ext: &str) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                count_files(&p, ext)
+            } else {
+                usize::from(p.extension().and_then(|x| x.to_str()) == Some(ext))
+            }
+        })
+        .sum()
+}
+
+fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("blacktoad-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(name);
+    std::fs::write(&p, bytes).unwrap();
+    p
+}
+
 #[test]
-fn scan_never_claims_a_clean_result_while_analysis_is_missing() {
+fn scan_never_claims_a_clean_result_while_rules_are_missing() {
     let o = bin()
         .arg("scan")
         .arg("--path")
@@ -108,14 +131,17 @@ fn scan_never_claims_a_clean_result_while_analysis_is_missing() {
         .unwrap();
     assert_eq!(o.status.code(), Some(3));
     let out = stdout(&o);
-    assert!(out.contains("SQL files:    2"), "{out}");
-    assert!(out.contains("Python files: 2"), "{out}");
+    let sql = count_files(&fixtures(), "sql");
+    let py = count_files(&fixtures(), "py");
+    assert!(out.contains(&format!("SQL files:    {sql}")), "{out}");
+    assert!(out.contains(&format!("Python files: {py}")), "{out}");
     assert!(!out.to_lowercase().contains("no findings"));
     assert!(stderr(&o).contains("not implemented"));
+    assert!(stderr(&o).contains("Milestone 3"));
 }
 
 #[test]
-fn scan_json_reports_unavailable_status() {
+fn scan_json_reports_unavailable_status_and_every_file() {
     let o = bin()
         .arg("scan")
         .arg("--path")
@@ -126,7 +152,114 @@ fn scan_json_reports_unavailable_status() {
     assert_eq!(o.status.code(), Some(3));
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(v["status"], "analysis_unavailable");
-    assert_eq!(v["files"].as_array().unwrap().len(), 4);
+    let expected = count_files(&fixtures(), "sql") + count_files(&fixtures(), "py");
+    assert_eq!(v["files"].as_array().unwrap().len(), expected);
+}
+
+#[test]
+fn scan_parses_sql_and_counts_statements() {
+    let f = fixtures().join("sql/multi_statement.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--dialect", "postgres"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3));
+    let out = stdout(&o);
+    assert!(out.contains("2 statements"), "{out}");
+    assert!(out.contains("postgres, explicit"), "{out}");
+    assert!(out.contains("complete"));
+}
+
+#[test]
+fn scan_reports_syntax_errors_with_file_and_line() {
+    let f = fixtures().join("sql/malformed.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--dialect", "postgres"])
+        .output()
+        .unwrap();
+    let out = stdout(&o);
+    assert!(out.contains("INCOMPLETE (2 diagnostics)"), "{out}");
+    assert!(out.contains("malformed.sql:3:"), "{out}");
+    assert!(out.contains("malformed.sql:5:"), "{out}");
+}
+
+#[test]
+fn scan_never_treats_unsupported_syntax_as_complete() {
+    let f = fixtures().join("sql/unsupported_syntax.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--dialect", "sqlite"])
+        .output()
+        .unwrap();
+    let out = stdout(&o);
+    assert!(out.contains("INCOMPLETE"), "{out}");
+    assert!(out.contains("0 fully parsed, 1 incomplete"), "{out}");
+}
+
+#[test]
+fn scan_detects_dialect_when_none_given() {
+    let f = fixtures().join("sql/postgres_function.sql");
+    let o = bin().arg("scan").arg("--file").arg(f).output().unwrap();
+    let out = stdout(&o);
+    assert!(
+        out.contains("postgres, detected; valid in: postgres"),
+        "{out}"
+    );
+}
+
+#[test]
+fn scan_json_contains_parse_summary_with_diagnostics() {
+    let f = fixtures().join("sql/malformed.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--dialect", "postgres", "--format", "json"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    let outcome = &v["files"][0]["outcome"];
+    assert_eq!(outcome["state"], "parsed");
+    assert_eq!(outcome["statements"], 2);
+    assert_eq!(outcome["diagnostics"].as_array().unwrap().len(), 2);
+    assert_eq!(outcome["diagnostics"][0]["line"], 3);
+}
+
+#[test]
+fn scan_handles_utf8_bom_files() {
+    let f = temp_file("bom.sql", b"\xEF\xBB\xBFSELECT 1;");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(&f)
+        .args(["--dialect", "postgres"])
+        .output()
+        .unwrap();
+    assert!(stdout(&o).contains("1 statement;"), "{}", stdout(&o));
+    assert!(!stdout(&o).contains("INCOMPLETE"));
+}
+
+#[test]
+fn scan_skips_invalid_utf8_with_a_reason() {
+    let f = temp_file("bad-bytes.sql", &[b'S', 0xC3, 0x28]);
+    let o = bin().arg("scan").arg("--file").arg(&f).output().unwrap();
+    assert!(stdout(&o).contains("skipped"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("UTF-8"));
+}
+
+#[test]
+fn scan_says_python_is_not_analysed_yet() {
+    let f = fixtures().join("python/unsafe_fstring.py");
+    let o = bin().arg("scan").arg("--file").arg(f).output().unwrap();
+    assert!(stdout(&o).contains("not analysed"), "{}", stdout(&o));
 }
 
 #[test]

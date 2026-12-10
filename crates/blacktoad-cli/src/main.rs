@@ -4,6 +4,8 @@ use std::process::ExitCode;
 
 use anstream::{AutoStream, ColorChoice};
 use anstyle::{AnsiColor, Style};
+use blacktoad_core::discovery::{SourceFile, SourceKind};
+use blacktoad_core::scan::{read_source_text, FileOutcome, FileScan};
 use blacktoad_core::{connection, discovery, rules, BlackToadError, Dialect, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -204,26 +206,47 @@ fn scan(args: &ScanArgs, out: &mut dyn Write) -> Result<()> {
         }
     };
     let dialect: Option<Dialect> = args.dialect.map(Into::into);
+    let scans: Vec<FileScan> = found.files.iter().map(|f| scan_file(f, dialect)).collect();
     let unavailable = BlackToadError::NotImplemented {
-        feature: "SQL and Python source analysis",
-        milestone: "Milestone 2",
+        feature: "The security rule engine",
+        milestone: "Milestone 3",
     };
 
     match args.format {
         FormatArg::Text => {
             blacktoad_report::write_banner(out)?;
             blacktoad_report::write_discovery(out, &found, dialect)?;
+            blacktoad_report::write_scan_results(out, &scans)?;
         }
         FormatArg::Json => {
+            let reason = unavailable.to_string();
             writeln!(
                 out,
                 "{}",
-                blacktoad_report::discovery_json(&found, dialect, &unavailable.to_string())?
+                blacktoad_report::scan_json(&scans, dialect, &reason)?
             )?;
         }
     }
-    // Never report "no findings" when nothing was analysed.
+    // Files were parsed, but no rules ran. Never report "no findings" for
+    // something that was not actually checked.
     Err(unavailable)
+}
+
+fn scan_file(file: &SourceFile, dialect: Option<Dialect>) -> FileScan {
+    let outcome = match file.kind {
+        SourceKind::Sql => match read_source_text(&file.path) {
+            Ok(text) => FileOutcome::Parsed(blacktoad_parser::parse_with(&text, dialect).summary()),
+            Err(reason) => FileOutcome::Skipped { reason },
+        },
+        SourceKind::Python => FileOutcome::NotAnalysed {
+            reason: "Python source analysis arrives in Milestone 4".into(),
+        },
+    };
+    FileScan {
+        path: file.path.display().to_string(),
+        kind: file.kind,
+        outcome,
+    }
 }
 
 fn audit(args: &AuditArgs, out: &mut dyn Write) -> Result<()> {

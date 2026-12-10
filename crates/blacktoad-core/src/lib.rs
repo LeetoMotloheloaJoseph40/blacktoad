@@ -11,6 +11,7 @@ pub mod error;
 pub mod finding;
 pub mod redact;
 pub mod rules;
+pub mod scan;
 
 pub use dialect::Dialect;
 pub use error::{BlackToadError, ExitStatus, Result};
@@ -21,4 +22,4 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Honest description of how complete this build is. Updated at each milestone.
 pub const DEVELOPMENT_STAGE: &str =
-    "pre-release, Milestone 1 (CLI foundation); SQL and Python analysis are not implemented yet";
+    "pre-release, Milestone 2 (SQL parsing); security rules and Python analysis are not implemented yet";

@@ -14,11 +14,13 @@ anstream = "0.6"
 anstyle = "1"
 clap = { version = "~4.4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
+sqlparser = { version = "0.55", default-features = false, features = ["std"] }
 serde_json = "1"
 thiserror = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 blacktoad-core = { path = "crates/blacktoad-core" }
+blacktoad-parser = { path = "crates/blacktoad-parser" }
 blacktoad-report = { path = "crates/blacktoad-report" }
 
 [profile.release]

@@ -22,4 +22,4 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Honest description of how complete this build is. Updated at each milestone.
 pub const DEVELOPMENT_STAGE: &str =
-    "pre-release, Milestone 2 (SQL parsing); security rules and Python analysis are not implemented yet";
+    "pre-release, Milestone 3 (SQL rules 003, 004, 005, 010); Python analysis and database auditing are not implemented yet";

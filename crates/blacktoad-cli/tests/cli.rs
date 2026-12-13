@@ -121,7 +121,7 @@ fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
 }
 
 #[test]
-fn scan_never_claims_a_clean_result_while_rules_are_missing() {
+fn scan_of_fixture_directory_reports_findings_with_exit_code_1() {
     let o = bin()
         .arg("scan")
         .arg("--path")
@@ -129,19 +129,91 @@ fn scan_never_claims_a_clean_result_while_rules_are_missing() {
         .args(["--dialect", "postgres"])
         .output()
         .unwrap();
-    assert_eq!(o.status.code(), Some(3));
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
     let out = stdout(&o);
     let sql = count_files(&fixtures(), "sql");
     let py = count_files(&fixtures(), "py");
     assert!(out.contains(&format!("SQL files:    {sql}")), "{out}");
     assert!(out.contains(&format!("Python files: {py}")), "{out}");
-    assert!(!out.to_lowercase().contains("no findings"));
-    assert!(stderr(&o).contains("not implemented"));
-    assert!(stderr(&o).contains("Milestone 3"));
+    for rule in ["BT-SQL-003", "BT-SQL-004", "BT-SQL-005", "BT-SQL-010"] {
+        assert!(out.contains(rule), "missing {rule}: {out}");
+    }
+    assert!(out.contains("FINDINGS"));
+    assert!(!out.contains("CLEAN"));
 }
 
 #[test]
-fn scan_json_reports_unavailable_status_and_every_file() {
+fn clean_sql_file_exits_zero() {
+    let f = fixtures().join("sql/safe_parameterised.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--dialect", "postgres"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    assert!(stdout(&o).contains("CLEAN"));
+}
+
+#[test]
+fn unparseable_sql_is_incomplete_exit_4_never_clean() {
+    for name in ["malformed.sql", "unsupported_syntax.sql"] {
+        let f = fixtures().join("sql").join(name);
+        let o = bin()
+            .arg("scan")
+            .arg("--file")
+            .arg(f)
+            .args(["--dialect", "postgres"])
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(4), "{name}: {}", stdout(&o));
+        let out = stdout(&o);
+        assert!(out.contains("BT-SQL-010"), "{out}");
+        assert!(
+            out.contains("INCOMPLETE") && !out.contains("CLEAN"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn fail_on_info_turns_info_findings_into_exit_1() {
+    let f = fixtures().join("sql/malformed.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--dialect", "postgres", "--fail-on", "info"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn fail_on_critical_ignores_medium_findings() {
+    let f = fixtures().join("sql/tautology.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--dialect", "postgres", "--fail-on", "critical"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    assert!(stdout(&o).contains("BT-SQL-004"));
+}
+
+#[test]
+fn python_only_scan_is_incomplete_until_python_analysis_exists() {
+    let f = fixtures().join("python/unsafe_fstring.py");
+    let o = bin().arg("scan").arg("--file").arg(f).output().unwrap();
+    assert_eq!(o.status.code(), Some(4));
+    assert!(stdout(&o).contains("not analysed"));
+}
+
+#[test]
+fn scan_json_reports_status_summary_and_every_file() {
     let o = bin()
         .arg("scan")
         .arg("--path")
@@ -149,11 +221,44 @@ fn scan_json_reports_unavailable_status_and_every_file() {
         .args(["--format", "json"])
         .output()
         .unwrap();
-    assert_eq!(o.status.code(), Some(3));
+    assert_eq!(o.status.code(), Some(1));
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
-    assert_eq!(v["status"], "analysis_unavailable");
+    assert_eq!(v["status"], "findings");
+    assert_eq!(v["exit_code"], 1);
     let expected = count_files(&fixtures(), "sql") + count_files(&fixtures(), "py");
     assert_eq!(v["files"].as_array().unwrap().len(), expected);
+    assert!(v["summary"]["findings"].as_u64().unwrap() >= 4);
+    let first = &v["findings"][0];
+    for key in [
+        "rule_id",
+        "title",
+        "severity",
+        "confidence",
+        "file",
+        "line",
+        "dialect",
+        "evidence",
+        "explanation",
+        "remediation",
+        "limitations",
+    ] {
+        assert!(first.get(key).is_some(), "finding is missing {key}");
+    }
+}
+
+#[test]
+fn scan_json_of_incomplete_scan_is_not_clean() {
+    let f = fixtures().join("sql/malformed.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--dialect", "postgres", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(4));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(v["status"], "incomplete");
 }
 
 #[test]
@@ -166,11 +271,11 @@ fn scan_parses_sql_and_counts_statements() {
         .args(["--dialect", "postgres"])
         .output()
         .unwrap();
-    assert_eq!(o.status.code(), Some(3));
+    assert_eq!(o.status.code(), Some(1));
     let out = stdout(&o);
     assert!(out.contains("2 statements"), "{out}");
     assert!(out.contains("postgres, explicit"), "{out}");
-    assert!(out.contains("complete"));
+    assert!(out.contains("BT-SQL-005"), "{out}");
 }
 
 #[test]

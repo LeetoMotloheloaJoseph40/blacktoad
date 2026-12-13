@@ -43,21 +43,21 @@ pub const RULES: &[RuleInfo] = &[
         id: "BT-SQL-003",
         title: "Dynamic SQL in stored procedures",
         default_severity: Severity::Medium,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M3",
     },
     RuleInfo {
         id: "BT-SQL-004",
         title: "Tautological SQL predicate",
         default_severity: Severity::Medium,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M3",
     },
     RuleInfo {
         id: "BT-SQL-005",
         title: "Multiple SQL statements in one execution context",
         default_severity: Severity::Medium,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M3",
     },
     RuleInfo {
@@ -92,7 +92,7 @@ pub const RULES: &[RuleInfo] = &[
         id: "BT-SQL-010",
         title: "Unsupported or unrecognised SQL syntax",
         default_severity: Severity::Info,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M3",
     },
 ];
@@ -121,6 +121,20 @@ mod tests {
         for (i, r) in RULES.iter().enumerate() {
             assert_eq!(r.id, format!("BT-SQL-{:03}", i + 1));
         }
+    }
+
+    #[test]
+    fn exactly_the_milestone_3_rules_are_implemented() {
+        let implemented: Vec<_> = RULES
+            .iter()
+            .filter(|r| r.status == RuleStatus::Implemented)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(
+            implemented,
+            vec!["BT-SQL-003", "BT-SQL-004", "BT-SQL-005", "BT-SQL-010"]
+        );
+        assert_eq!(implemented_count(), 4);
     }
 
     #[test]

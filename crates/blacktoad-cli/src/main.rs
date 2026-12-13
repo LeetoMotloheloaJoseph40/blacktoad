@@ -5,8 +5,10 @@ use std::process::ExitCode;
 use anstream::{AutoStream, ColorChoice};
 use anstyle::{AnsiColor, Style};
 use blacktoad_core::discovery::{SourceFile, SourceKind};
-use blacktoad_core::scan::{read_source_text, FileOutcome, FileScan};
-use blacktoad_core::{connection, discovery, rules, BlackToadError, Dialect, Result};
+use blacktoad_core::scan::{read_source_text, scan_status, FileOutcome, FileScan};
+use blacktoad_core::{
+    connection, discovery, rules, BlackToadError, Dialect, ExitStatus, Result, Severity,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Parser, Debug)]
@@ -58,6 +60,10 @@ struct ScanArgs {
     /// Output format
     #[arg(long, value_enum, default_value_t = FormatArg::Text)]
     format: FormatArg,
+
+    /// Exit with code 1 when a finding at or above this severity is reported
+    #[arg(long, value_enum, default_value_t = SeverityArg::Low)]
+    fail_on: SeverityArg,
 }
 
 #[derive(Args, Debug)]
@@ -110,6 +116,27 @@ enum DialectArg {
     Sqlite,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum SeverityArg {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl From<SeverityArg> for Severity {
+    fn from(s: SeverityArg) -> Self {
+        match s {
+            SeverityArg::Info => Severity::Info,
+            SeverityArg::Low => Severity::Low,
+            SeverityArg::Medium => Severity::Medium,
+            SeverityArg::High => Severity::High,
+            SeverityArg::Critical => Severity::Critical,
+        }
+    }
+}
+
 impl From<DialectArg> for Dialect {
     fn from(d: DialectArg) -> Self {
         match d {
@@ -136,10 +163,13 @@ fn main() -> ExitCode {
 
     let choice: ColorChoice = cli.color.into();
     let mut out = AutoStream::new(io::stdout(), choice);
-    let result = run(&cli, &mut out).and_then(|()| out.flush().map_err(BlackToadError::from));
+    let result = run(&cli, &mut out).and_then(|status| {
+        out.flush()?;
+        Ok(status)
+    });
 
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(status) => ExitCode::from(status.code()),
         // `blacktoad ... | head` closing the pipe early is not an error.
         Err(BlackToadError::Output(e)) if e.kind() == io::ErrorKind::BrokenPipe => {
             ExitCode::SUCCESS
@@ -174,28 +204,25 @@ fn report_error(e: &BlackToadError, choice: ColorChoice) {
     }
 }
 
-fn run(cli: &Cli, out: &mut dyn Write) -> Result<()> {
+fn run(cli: &Cli, out: &mut dyn Write) -> Result<ExitStatus> {
     match &cli.command {
-        Command::Version => Ok(blacktoad_report::write_version(out)?),
+        Command::Version => blacktoad_report::write_version(out)?,
         Command::Rules(RulesArgs {
             command: RulesCommand::List(args),
         }) => match args.format {
             FormatArg::Text => {
                 blacktoad_report::write_banner(out)?;
-                Ok(blacktoad_report::write_rules_table(out, rules::RULES)?)
+                blacktoad_report::write_rules_table(out, rules::RULES)?;
             }
-            FormatArg::Json => Ok(writeln!(
-                out,
-                "{}",
-                blacktoad_report::rules_json(rules::RULES)?
-            )?),
+            FormatArg::Json => writeln!(out, "{}", blacktoad_report::rules_json(rules::RULES)?)?,
         },
-        Command::Scan(args) => scan(args, out),
-        Command::Audit(args) => audit(args, out),
+        Command::Scan(args) => return scan(args, out),
+        Command::Audit(args) => return audit(args, out),
     }
+    Ok(ExitStatus::Success)
 }
 
-fn scan(args: &ScanArgs, out: &mut dyn Write) -> Result<()> {
+fn scan(args: &ScanArgs, out: &mut dyn Write) -> Result<ExitStatus> {
     let found = match (&args.file, &args.path) {
         (Some(file), None) => discovery::discover_file(file)?,
         (None, Some(path)) => discovery::discover_path(path)?,
@@ -206,50 +233,56 @@ fn scan(args: &ScanArgs, out: &mut dyn Write) -> Result<()> {
         }
     };
     let dialect: Option<Dialect> = args.dialect.map(Into::into);
+    let fail_on: Severity = args.fail_on.into();
     let scans: Vec<FileScan> = found.files.iter().map(|f| scan_file(f, dialect)).collect();
-    let unavailable = BlackToadError::NotImplemented {
-        feature: "The security rule engine",
-        milestone: "Milestone 3",
-    };
+    let status = scan_status(&scans, fail_on);
 
     match args.format {
         FormatArg::Text => {
             blacktoad_report::write_banner(out)?;
             blacktoad_report::write_discovery(out, &found, dialect)?;
             blacktoad_report::write_scan_results(out, &scans)?;
+            blacktoad_report::write_findings(out, &scans)?;
+            blacktoad_report::write_status(out, status, fail_on)?;
         }
         FormatArg::Json => {
-            let reason = unavailable.to_string();
             writeln!(
                 out,
                 "{}",
-                blacktoad_report::scan_json(&scans, dialect, &reason)?
+                blacktoad_report::scan_json(&scans, dialect, status, fail_on)?
             )?;
         }
     }
-    // Files were parsed, but no rules ran. Never report "no findings" for
-    // something that was not actually checked.
-    Err(unavailable)
+    Ok(status.exit_status())
 }
 
 fn scan_file(file: &SourceFile, dialect: Option<Dialect>) -> FileScan {
-    let outcome = match file.kind {
+    let path = file.path.display().to_string();
+    let (outcome, findings) = match file.kind {
         SourceKind::Sql => match read_source_text(&file.path) {
-            Ok(text) => FileOutcome::Parsed(blacktoad_parser::parse_with(&text, dialect).summary()),
-            Err(reason) => FileOutcome::Skipped { reason },
+            Ok(text) => {
+                let parsed = blacktoad_parser::parse_with(&text, dialect);
+                let findings = blacktoad_rules::analyse_sql(&path, &text, &parsed);
+                (FileOutcome::Parsed(parsed.summary()), findings)
+            }
+            Err(reason) => (FileOutcome::Skipped { reason }, Vec::new()),
         },
-        SourceKind::Python => FileOutcome::NotAnalysed {
-            reason: "Python source analysis arrives in Milestone 4".into(),
-        },
+        SourceKind::Python => (
+            FileOutcome::NotAnalysed {
+                reason: "Python source analysis arrives in Milestone 4".into(),
+            },
+            Vec::new(),
+        ),
     };
     FileScan {
-        path: file.path.display().to_string(),
+        path,
         kind: file.kind,
         outcome,
+        findings,
     }
 }
 
-fn audit(args: &AuditArgs, out: &mut dyn Write) -> Result<()> {
+fn audit(args: &AuditArgs, out: &mut dyn Write) -> Result<ExitStatus> {
     let conn = connection::validate_connection(args.database.into(), &args.url)?;
     blacktoad_report::write_banner(out)?;
     writeln!(out, "Audit target")?;

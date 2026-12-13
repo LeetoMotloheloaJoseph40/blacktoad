@@ -13,7 +13,7 @@ use blacktoad_core::Dialect;
 use sqlparser::ast::Statement;
 use sqlparser::dialect::{Dialect as SqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::{Parser, ParserError};
-use sqlparser::tokenizer::{Token, Tokenizer};
+use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
 
 /// A successfully parsed statement and the line it starts on (1-based).
 #[derive(Debug, Clone)]
@@ -53,6 +53,15 @@ fn sql_dialect(d: Dialect) -> Box<dyn SqlDialect> {
         Dialect::MySql => Box::new(MySqlDialect {}),
         Dialect::Sqlite => Box::new(SQLiteDialect {}),
     }
+}
+
+/// Tokenize `sql` for token-level rules (constructs the parser rejects).
+/// Returns the tokenizer's message on failure, such as an unterminated string.
+pub fn tokenize(sql: &str, dialect: Dialect) -> Result<Vec<TokenWithSpan>, String> {
+    let d = sql_dialect(dialect);
+    Tokenizer::new(d.as_ref(), sql)
+        .tokenize_with_location()
+        .map_err(|e| e.message)
 }
 
 /// Parse with the dialect chosen by the user, or detect one when `None`.

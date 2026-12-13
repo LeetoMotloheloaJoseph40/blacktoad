@@ -61,6 +61,7 @@ dependencies = [
  "blacktoad-core",
  "blacktoad-parser",
  "blacktoad-report",
+ "blacktoad-rules",
  "clap",
  "serde_json",
  "tracing",
@@ -107,6 +108,8 @@ name = "blacktoad-rules"
 version = "0.1.0"
 dependencies = [
  "blacktoad-core",
+ "blacktoad-parser",
+ "sqlparser",
 ]
 
 [[package]]
@@ -292,6 +295,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4521174166bac1ff04fe16ef4524c70144cd29682a45978978ca3d7f4e0be11"
 dependencies = [
  "log",
+ "sqlparser_derive",
+]
+
+[[package]]
+name = "sqlparser_derive"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da5fc6819faabb412da764b99d3b713bb55083c11e7e0c00144d386cd6a1939c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

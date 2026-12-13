@@ -9,3 +9,5 @@ authors.workspace = true
 
 [dependencies]
 blacktoad-core.workspace = true
+blacktoad-parser.workspace = true
+sqlparser.workspace = true

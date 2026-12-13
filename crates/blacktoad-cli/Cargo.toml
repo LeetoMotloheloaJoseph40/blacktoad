@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 blacktoad-core.workspace = true
 blacktoad-parser.workspace = true
+blacktoad-rules.workspace = true
 blacktoad-report.workspace = true
 anstream.workspace = true
 anstyle.workspace = true

@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::discovery::SourceKind;
-use crate::Dialect;
+use crate::{Dialect, ExitStatus, Finding, Severity};
 
 /// Files larger than this are skipped (and reported) instead of being read.
 pub const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
@@ -79,6 +79,81 @@ pub struct FileScan {
     pub path: String,
     pub kind: SourceKind,
     pub outcome: FileOutcome,
+    /// Serialised once, as a flat top-level list, by the JSON reporter.
+    #[serde(skip)]
+    pub findings: Vec<Finding>,
+}
+
+impl FileScan {
+    /// `true` when every part of the file was checked by an analyser.
+    pub fn is_fully_analysed(&self) -> bool {
+        matches!(&self.outcome, FileOutcome::Parsed(s) if s.is_complete())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStatus {
+    /// At least one finding at or above the `--fail-on` threshold.
+    Findings,
+    /// No qualifying findings, but something was not fully analysed.
+    Incomplete,
+    /// Everything was analysed and nothing at or above the threshold was found.
+    Clean,
+}
+
+impl ScanStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScanStatus::Findings => "findings",
+            ScanStatus::Incomplete => "incomplete",
+            ScanStatus::Clean => "clean",
+        }
+    }
+
+    pub fn exit_status(self) -> ExitStatus {
+        match self {
+            ScanStatus::Findings => ExitStatus::FindingsReported,
+            ScanStatus::Incomplete => ExitStatus::Incomplete,
+            ScanStatus::Clean => ExitStatus::Success,
+        }
+    }
+}
+
+/// Findings win over incompleteness; incompleteness wins over "clean".
+pub fn scan_status(scans: &[FileScan], fail_on: Severity) -> ScanStatus {
+    if scans
+        .iter()
+        .flat_map(|s| &s.findings)
+        .any(|f| f.severity >= fail_on)
+    {
+        ScanStatus::Findings
+    } else if scans.iter().any(|s| !s.is_fully_analysed()) {
+        ScanStatus::Incomplete
+    } else {
+        ScanStatus::Clean
+    }
+}
+
+/// Finding counts from most to least severe, including zero counts.
+pub fn severity_counts(scans: &[FileScan]) -> Vec<(Severity, usize)> {
+    [
+        Severity::Critical,
+        Severity::High,
+        Severity::Medium,
+        Severity::Low,
+        Severity::Info,
+    ]
+    .into_iter()
+    .map(|sev| {
+        let n = scans
+            .iter()
+            .flat_map(|s| &s.findings)
+            .filter(|f| f.severity == sev)
+            .count();
+        (sev, n)
+    })
+    .collect()
 }
 
 /// Read a source file as UTF-8 text. Failures are returned as a human-readable
@@ -146,6 +221,96 @@ mod tests {
     #[test]
     fn missing_file_is_a_reason_not_a_panic() {
         assert!(read_source_text(Path::new("no/such/file.sql")).is_err());
+    }
+
+    fn scan(outcome: FileOutcome, findings: Vec<Finding>) -> FileScan {
+        FileScan {
+            path: "a.sql".into(),
+            kind: SourceKind::Sql,
+            outcome,
+            findings,
+        }
+    }
+
+    fn parsed(diags: usize) -> FileOutcome {
+        FileOutcome::Parsed(ParseSummary {
+            dialect: Dialect::Postgres,
+            dialect_source: DialectSource::Explicit,
+            candidates: vec![],
+            statements: 1,
+            diagnostics: (0..diags)
+                .map(|_| Diagnostic {
+                    kind: DiagnosticKind::Syntax,
+                    line: 1,
+                    column: 1,
+                    message: "x".into(),
+                })
+                .collect(),
+        })
+    }
+
+    fn finding(sev: Severity) -> Finding {
+        Finding {
+            rule_id: "BT-SQL-004".into(),
+            title: "t".into(),
+            severity: sev,
+            confidence: crate::Confidence::High,
+            file: "a.sql".into(),
+            line: 1,
+            dialect: None,
+            evidence: "e".into(),
+            explanation: "x".into(),
+            remediation: "r".into(),
+            limitations: vec![],
+        }
+    }
+
+    #[test]
+    fn status_is_clean_only_when_fully_analysed_and_nothing_found() {
+        assert_eq!(
+            scan_status(&[scan(parsed(0), vec![])], Severity::Low),
+            ScanStatus::Clean
+        );
+        assert_eq!(scan_status(&[], Severity::Low), ScanStatus::Clean);
+    }
+
+    #[test]
+    fn incomplete_parse_is_never_clean() {
+        assert_eq!(
+            scan_status(&[scan(parsed(1), vec![])], Severity::Low),
+            ScanStatus::Incomplete
+        );
+        let skipped = scan(FileOutcome::Skipped { reason: "r".into() }, vec![]);
+        assert_eq!(
+            scan_status(&[skipped], Severity::Low),
+            ScanStatus::Incomplete
+        );
+        let na = scan(FileOutcome::NotAnalysed { reason: "r".into() }, vec![]);
+        assert_eq!(scan_status(&[na], Severity::Low), ScanStatus::Incomplete);
+    }
+
+    #[test]
+    fn findings_respect_the_threshold_and_beat_incomplete() {
+        let s = scan(parsed(1), vec![finding(Severity::Medium)]);
+        assert_eq!(
+            scan_status(std::slice::from_ref(&s), Severity::Medium),
+            ScanStatus::Findings
+        );
+        assert_eq!(
+            scan_status(std::slice::from_ref(&s), Severity::High),
+            ScanStatus::Incomplete
+        );
+    }
+
+    #[test]
+    fn severity_counts_cover_every_level() {
+        let s = scan(
+            parsed(0),
+            vec![finding(Severity::High), finding(Severity::High)],
+        );
+        let counts = severity_counts(&[s]);
+        assert_eq!(counts.len(), 5);
+        assert_eq!(counts[1], (Severity::High, 2));
     }
 
     #[test]

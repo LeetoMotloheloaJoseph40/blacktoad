@@ -5,12 +5,15 @@ use thiserror::Error;
 pub enum ExitStatus {
     /// Completed without a problem.
     Success,
-    /// Analysis completed and reported findings (reserved for Milestone 3+).
+    /// Analysis completed and reported findings at or above the threshold.
     FindingsReported,
     /// Invalid input, unreadable files or another runtime failure.
     Failure,
     /// The requested capability is not implemented in this build.
     NotImplemented,
+    /// No qualifying findings, but some input was not fully analysed (parse
+    /// errors, skipped or not-yet-supported files). Never a clean result.
+    Incomplete,
 }
 
 impl ExitStatus {
@@ -20,6 +23,7 @@ impl ExitStatus {
             ExitStatus::FindingsReported => 1,
             ExitStatus::Failure => 2,
             ExitStatus::NotImplemented => 3,
+            ExitStatus::Incomplete => 4,
         }
     }
 }
@@ -70,6 +74,7 @@ mod tests {
         assert_eq!(ExitStatus::FindingsReported.code(), 1);
         assert_eq!(ExitStatus::Failure.code(), 2);
         assert_eq!(ExitStatus::NotImplemented.code(), 3);
+        assert_eq!(ExitStatus::Incomplete.code(), 4);
     }
 
     #[test]

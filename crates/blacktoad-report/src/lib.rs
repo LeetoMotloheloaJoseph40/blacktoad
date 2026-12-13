@@ -6,9 +6,9 @@ use std::io::{self, Write};
 use anstyle::{AnsiColor, Style};
 use blacktoad_core::discovery::{Discovery, SourceKind};
 use blacktoad_core::rules::{RuleInfo, RuleStatus};
-use blacktoad_core::scan::{DialectSource, FileOutcome, FileScan};
-use blacktoad_core::{Dialect, Severity, DEVELOPMENT_STAGE, VERSION};
-use serde_json::json;
+use blacktoad_core::scan::{severity_counts, DialectSource, FileOutcome, FileScan, ScanStatus};
+use blacktoad_core::{Dialect, Finding, Severity, DEVELOPMENT_STAGE, VERSION};
+use serde_json::{json, Value};
 
 pub const BANNER: &str = r"  ____  _            _    _____              _
  | __ )| | __ _  ___| | _|_   _|__   __ _  __| |
@@ -19,6 +19,7 @@ pub const BANNER: &str = r"  ____  _            _    _____              _
 pub const TAGLINE: &str = "Inspect. Analyse. Secure.";
 
 const MAX_LISTED_DIAGNOSTICS: usize = 20;
+const MAX_LISTED_FINDINGS: usize = 100;
 
 fn severity_style(s: Severity) -> Style {
     let color = match s {
@@ -205,21 +206,137 @@ pub fn write_scan_results(w: &mut dyn Write, scans: &[FileScan]) -> io::Result<(
     )
 }
 
-/// JSON emitted while the rule engine is unavailable. `status` and an empty
-/// `findings` list must never be read as "no problems found".
+fn confidence_label(f: &Finding) -> &'static str {
+    match f.confidence {
+        blacktoad_core::Confidence::Low => "low",
+        blacktoad_core::Confidence::Medium => "medium",
+        blacktoad_core::Confidence::High => "high",
+    }
+}
+
+/// Findings, most severe first. Every finding shows its evidence and its
+/// limitations so the reader can judge it instead of trusting it blindly.
+pub fn write_findings(w: &mut dyn Write, scans: &[FileScan]) -> io::Result<()> {
+    let bold = Style::new().bold();
+    let mut all: Vec<&Finding> = scans.iter().flat_map(|s| &s.findings).collect();
+    all.sort_by(|a, b| {
+        (std::cmp::Reverse(a.severity), &a.file, a.line, &a.rule_id).cmp(&(
+            std::cmp::Reverse(b.severity),
+            &b.file,
+            b.line,
+            &b.rule_id,
+        ))
+    });
+
+    writeln!(w, "{bold}Findings{bold:#}")?;
+    if all.is_empty() {
+        let implemented = blacktoad_core::rules::implemented_count();
+        writeln!(
+            w,
+            "  none from the rules that ran ({implemented} of {} rules are implemented)\n",
+            blacktoad_core::rules::RULES.len()
+        )?;
+        return Ok(());
+    }
+
+    for f in all.iter().take(MAX_LISTED_FINDINGS) {
+        let sev = severity_style(f.severity);
+        let dialect = f
+            .dialect
+            .map(|d| d.to_string())
+            .unwrap_or_else(|| "unknown".into());
+        writeln!(
+            w,
+            "\n  {sev}{:<8}{sev:#} {}  {}  (confidence: {})",
+            f.severity.as_str().to_uppercase(),
+            f.rule_id,
+            f.title,
+            confidence_label(f)
+        )?;
+        writeln!(w, "    at:       {}:{}  [{dialect}]", f.file, f.line)?;
+        writeln!(w, "    evidence: {}", f.evidence)?;
+        writeln!(w, "    why:      {}", f.explanation)?;
+        writeln!(w, "    fix:      {}", f.remediation)?;
+        for l in &f.limitations {
+            writeln!(w, "    limit:    {l}")?;
+        }
+    }
+    if all.len() > MAX_LISTED_FINDINGS {
+        writeln!(
+            w,
+            "\n  ... and {} more (use --format json for all)",
+            all.len() - MAX_LISTED_FINDINGS
+        )?;
+    }
+    let counts: Vec<String> = severity_counts(scans)
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(sev, n)| format!("{n} {sev}"))
+        .collect();
+    writeln!(
+        w,
+        "\n  {} ({})\n",
+        plural(all.len(), "finding", "findings"),
+        counts.join(", ")
+    )
+}
+
+/// The last line of a scan. "clean" is printed only when everything was
+/// analysed and nothing at or above the threshold was found.
+pub fn write_status(w: &mut dyn Write, status: ScanStatus, fail_on: Severity) -> io::Result<()> {
+    let bold = Style::new().bold();
+    let red = Style::new().bold().fg_color(Some(AnsiColor::Red.into()));
+    let yellow = Style::new().bold().fg_color(Some(AnsiColor::Yellow.into()));
+    let green = Style::new().bold().fg_color(Some(AnsiColor::Green.into()));
+    let code = status.exit_status().code();
+    match status {
+        ScanStatus::Findings => writeln!(
+            w,
+            "{bold}Result:{bold:#} {red}FINDINGS{red:#} at or above '{fail_on}' (exit code {code})"
+        ),
+        ScanStatus::Incomplete => writeln!(
+            w,
+            "{bold}Result:{bold:#} {yellow}INCOMPLETE{yellow:#} (exit code {code}). Some input was not fully \
+             analysed, so this is not a clean result."
+        ),
+        ScanStatus::Clean => writeln!(
+            w,
+            "{bold}Result:{bold:#} {green}CLEAN{green:#} (exit code {code}). No findings at or above \
+             '{fail_on}' from the rules that ran."
+        ),
+    }
+}
+
+/// JSON report. `status` is one of `findings`, `incomplete` or `clean`; an
+/// empty `findings` list alone must never be read as "nothing is wrong".
 pub fn scan_json(
     scans: &[FileScan],
     dialect: Option<Dialect>,
-    reason: &str,
+    status: ScanStatus,
+    fail_on: Severity,
 ) -> Result<String, serde_json::Error> {
+    let findings: Vec<&Finding> = scans.iter().flat_map(|s| &s.findings).collect();
+    let by_severity: serde_json::Map<String, Value> = severity_counts(scans)
+        .into_iter()
+        .map(|(sev, n)| (sev.as_str().to_string(), json!(n)))
+        .collect();
     serde_json::to_string_pretty(&json!({
         "tool": "blacktoad",
         "version": VERSION,
-        "status": "analysis_unavailable",
-        "reason": reason,
+        "status": status.as_str(),
+        "exit_code": status.exit_status().code(),
+        "fail_on": fail_on,
         "dialect": dialect,
+        "rules_implemented": blacktoad_core::rules::implemented_count(),
+        "rules_total": blacktoad_core::rules::RULES.len(),
+        "summary": {
+            "files": scans.len(),
+            "files_fully_analysed": scans.iter().filter(|s| s.is_fully_analysed()).count(),
+            "findings": findings.len(),
+            "findings_by_severity": by_severity,
+        },
         "files": scans,
-        "findings": [],
+        "findings": findings,
     }))
 }
 
@@ -229,7 +346,6 @@ mod tests {
     use anstream::AutoStream;
     use blacktoad_core::discovery::SourceFile;
     use blacktoad_core::rules::RULES;
-    use serde_json::Value;
     use std::path::PathBuf;
 
     fn plain() -> AutoStream<Vec<u8>> {
@@ -265,6 +381,7 @@ mod tests {
         FileScan {
             path: path.into(),
             kind: SourceKind::Sql,
+            findings: Vec::new(),
             outcome: FileOutcome::Parsed(ParseSummary {
                 dialect: Dialect::Postgres,
                 dialect_source: DialectSource::Detected,
@@ -312,6 +429,7 @@ mod tests {
                 outcome: FileOutcome::Skipped {
                     reason: "too big".into(),
                 },
+                findings: Vec::new(),
             },
             FileScan {
                 path: "b.py".into(),
@@ -319,6 +437,7 @@ mod tests {
                 outcome: FileOutcome::NotAnalysed {
                     reason: "later".into(),
                 },
+                findings: Vec::new(),
             },
         ];
         let mut w = plain();
@@ -345,16 +464,90 @@ mod tests {
         assert!(out.contains("postgres"));
     }
 
+    fn sample_finding(sev: Severity) -> Finding {
+        Finding {
+            rule_id: "BT-SQL-004".into(),
+            title: "Tautological SQL predicate".into(),
+            severity: sev,
+            confidence: blacktoad_core::Confidence::High,
+            file: "a.sql".into(),
+            line: 2,
+            dialect: Some(Dialect::Postgres),
+            evidence: "SELECT 1 OR 1 = 1".into(),
+            explanation: "because".into(),
+            remediation: "do this".into(),
+            limitations: vec!["only literals".into()],
+        }
+    }
+
     #[test]
-    fn scan_json_never_looks_like_a_clean_scan() {
-        let v: Value =
-            serde_json::from_str(&scan_json(&[parsed("a.sql", 0, 1)], None, "why").unwrap())
-                .unwrap();
-        assert_eq!(v["status"], "analysis_unavailable");
+    fn findings_are_listed_with_evidence_fix_and_limits() {
+        let mut scan = parsed("a.sql", 0, 1);
+        scan.findings = vec![
+            sample_finding(Severity::Medium),
+            sample_finding(Severity::High),
+        ];
+        let mut w = plain();
+        write_findings(&mut w, &[scan]).unwrap();
+        let out = text(w);
+        assert!(
+            out.find("HIGH").unwrap() < out.find("MEDIUM").unwrap(),
+            "{out}"
+        );
+        assert!(out.contains("a.sql:2  [postgres]"));
+        assert!(out.contains("evidence: SELECT 1 OR 1 = 1"));
+        assert!(out.contains("fix:      do this"));
+        assert!(out.contains("limit:    only literals"));
+        assert!(out.contains("2 findings (1 high, 1 medium)"));
+    }
+
+    #[test]
+    fn empty_findings_say_how_many_rules_ran() {
+        let mut w = plain();
+        write_findings(&mut w, &[parsed("a.sql", 0, 1)]).unwrap();
+        let out = text(w);
+        assert!(out.contains("none from the rules that ran"));
+        assert!(out.contains("4 of 10 rules are implemented"));
+    }
+
+    #[test]
+    fn status_lines_never_call_incomplete_clean() {
+        let render = |s| {
+            let mut w = plain();
+            write_status(&mut w, s, Severity::Low).unwrap();
+            text(w)
+        };
+        assert!(render(ScanStatus::Incomplete).contains("not a clean result"));
+        assert!(render(ScanStatus::Incomplete).contains("exit code 4"));
+        assert!(!render(ScanStatus::Incomplete).contains("CLEAN"));
+        assert!(render(ScanStatus::Findings).contains("exit code 1"));
+        assert!(render(ScanStatus::Clean).contains("CLEAN"));
+    }
+
+    #[test]
+    fn scan_json_reports_status_summary_and_flat_findings() {
+        let mut scan = parsed("a.sql", 0, 1);
+        scan.findings = vec![sample_finding(Severity::High)];
+        let json = scan_json(&[scan], None, ScanStatus::Findings, Severity::Low).unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["status"], "findings");
+        assert_eq!(v["exit_code"], 1);
         assert_eq!(v["dialect"], Value::Null);
+        assert_eq!(v["summary"]["findings"], 1);
+        assert_eq!(v["summary"]["findings_by_severity"]["high"], 1);
+        assert_eq!(v["findings"][0]["rule_id"], "BT-SQL-004");
         assert_eq!(v["files"][0]["outcome"]["state"], "parsed");
-        assert_eq!(v["files"][0]["outcome"]["statements"], 1);
-        assert_eq!(v["findings"].as_array().unwrap().len(), 0);
+        assert!(v["files"][0].get("findings").is_none());
+        assert_eq!(v["rules_implemented"], 4);
+    }
+
+    #[test]
+    fn incomplete_json_has_no_clean_status() {
+        let scan = parsed("a.sql", 1, 0);
+        let json = scan_json(&[scan], None, ScanStatus::Incomplete, Severity::Low).unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["status"], "incomplete");
+        assert_eq!(v["summary"]["files_fully_analysed"], 0);
     }
 
     #[test]

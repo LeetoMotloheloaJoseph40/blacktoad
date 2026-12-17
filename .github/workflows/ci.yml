@@ -35,8 +35,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   python:
-    runs-on: ubuntu-latest
+    # ubuntu-latest no longer ships Python 3.8 (end of life); 22.04 still does.
+    runs-on: ubuntu-22.04
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.8", "3.10", "3.12", "3.13"]
     steps:

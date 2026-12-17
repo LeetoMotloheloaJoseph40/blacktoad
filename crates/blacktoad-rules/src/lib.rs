@@ -8,6 +8,8 @@
 
 mod common;
 mod dynamic_sql;
+mod placeholders;
+mod python;
 mod stacked;
 mod tautology;
 mod unsupported;
@@ -16,6 +18,7 @@ use blacktoad_core::Finding;
 use blacktoad_parser::ParseOutcome;
 
 pub use common::Ctx;
+pub use python::{analyse_python, PythonOutcome};
 
 /// Run every implemented SQL rule over one parsed file. Results are sorted by
 /// line, then rule ID, so output is deterministic.
@@ -24,10 +27,11 @@ pub fn analyse_sql(file: &str, source: &str, outcome: &ParseOutcome) -> Vec<Find
         file,
         source,
         dialect: outcome.dialect,
+        dialect_known: true,
     };
     let mut findings = Vec::new();
     findings.extend(tautology::check(&ctx, outcome));
-    findings.extend(stacked::check(&ctx, outcome));
+    findings.extend(stacked::check(&ctx, outcome, false));
     findings.extend(dynamic_sql::check(&ctx));
     findings.extend(unsupported::check(&ctx, outcome));
     findings.sort_by(|a, b| (a.line, &a.rule_id).cmp(&(b.line, &b.rule_id)));

@@ -1,0 +1,8 @@
+# Copy to the directory you run blacktoad from, or pass --config path\to\blacktoad.toml
+#
+# Declares that the RESULT of these functions is safe to interpolate into SQL.
+# This silences findings, so BlackToad prints the configuration on every scan.
+# Only list functions you have reviewed. A name matches the function's full
+# dotted name or its last segment ("clean" matches utils.clean(...)).
+[python]
+safe_functions = ["clean_identifier", "utils.quote_name"]

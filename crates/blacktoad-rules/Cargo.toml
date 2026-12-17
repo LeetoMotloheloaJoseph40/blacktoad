@@ -11,3 +11,6 @@ authors.workspace = true
 blacktoad-core.workspace = true
 blacktoad-parser.workspace = true
 sqlparser.workspace = true
+
+[dev-dependencies]
+blacktoad-python.workspace = true

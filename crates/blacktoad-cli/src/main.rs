@@ -4,11 +4,13 @@ use std::process::ExitCode;
 
 use anstream::{AutoStream, ColorChoice};
 use anstyle::{AnsiColor, Style};
+use blacktoad_core::config::Config;
 use blacktoad_core::discovery::{SourceFile, SourceKind};
 use blacktoad_core::scan::{read_source_text, scan_status, FileOutcome, FileScan};
 use blacktoad_core::{
     connection, discovery, rules, BlackToadError, Dialect, ExitStatus, Result, Severity,
 };
+use blacktoad_python::{AnalyzeError, PythonAnalyzer};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Parser, Debug)]
@@ -60,6 +62,15 @@ struct ScanArgs {
     /// Output format
     #[arg(long, value_enum, default_value_t = FormatArg::Text)]
     format: FormatArg,
+
+    /// Configuration file (default: blacktoad.toml in the current directory, if present)
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    /// Python 3.8+ interpreter used to analyse .py files (default: found on PATH;
+    /// also settable with BLACKTOAD_PYTHON)
+    #[arg(long, value_name = "PATH")]
+    python: Option<PathBuf>,
 
     /// Exit with code 1 when a finding at or above this severity is reported
     #[arg(long, value_enum, default_value_t = SeverityArg::Low)]
@@ -234,45 +245,78 @@ fn scan(args: &ScanArgs, out: &mut dyn Write) -> Result<ExitStatus> {
     };
     let dialect: Option<Dialect> = args.dialect.map(Into::into);
     let fail_on: Severity = args.fail_on.into();
-    let scans: Vec<FileScan> = found.files.iter().map(|f| scan_file(f, dialect)).collect();
+    let resolved = Config::resolve(args.config.as_deref(), std::path::Path::new("."))?;
+    let config_source = resolved.as_ref().map(|(p, _)| p.display().to_string());
+    let config = resolved.map(|(_, c)| c).unwrap_or_default();
+    let mut python = PythonAnalyzer::new(args.python.clone())
+        .with_safe_functions(config.python.safe_functions.clone());
+    let scans: Vec<FileScan> = found
+        .files
+        .iter()
+        .map(|f| scan_file(f, dialect, &mut python))
+        .collect();
     let status = scan_status(&scans, fail_on);
 
     match args.format {
         FormatArg::Text => {
             blacktoad_report::write_banner(out)?;
             blacktoad_report::write_discovery(out, &found, dialect)?;
+            blacktoad_report::write_config(out, config_source.as_deref(), &config)?;
             blacktoad_report::write_scan_results(out, &scans)?;
             blacktoad_report::write_findings(out, &scans)?;
             blacktoad_report::write_status(out, status, fail_on)?;
         }
         FormatArg::Json => {
+            let used = config_source.as_deref().map(|path| (path, &config));
             writeln!(
                 out,
                 "{}",
-                blacktoad_report::scan_json(&scans, dialect, status, fail_on)?
+                blacktoad_report::scan_json(&scans, dialect, status, fail_on, used)?
             )?;
         }
     }
     Ok(status.exit_status())
 }
 
-fn scan_file(file: &SourceFile, dialect: Option<Dialect>) -> FileScan {
+fn scan_file(file: &SourceFile, dialect: Option<Dialect>, python: &mut PythonAnalyzer) -> FileScan {
     let path = file.path.display().to_string();
+    let source = match read_source_text(&file.path) {
+        Ok(text) => text,
+        Err(reason) => {
+            let outcome = FileOutcome::Skipped { reason };
+            return FileScan {
+                path,
+                kind: file.kind,
+                outcome,
+                findings: Vec::new(),
+            };
+        }
+    };
     let (outcome, findings) = match file.kind {
-        SourceKind::Sql => match read_source_text(&file.path) {
-            Ok(text) => {
-                let parsed = blacktoad_parser::parse_with(&text, dialect);
-                let findings = blacktoad_rules::analyse_sql(&path, &text, &parsed);
-                (FileOutcome::Parsed(parsed.summary()), findings)
+        SourceKind::Sql => {
+            let parsed = blacktoad_parser::parse_with(&source, dialect);
+            let findings = blacktoad_rules::analyse_sql(&path, &source, &parsed);
+            (FileOutcome::Parsed(parsed.summary()), findings)
+        }
+        SourceKind::Python => match python.analyze(&path, &source) {
+            Ok(analysis) => {
+                let found = blacktoad_rules::analyse_python(&path, &source, &analysis, dialect);
+                let outcome = FileOutcome::PythonAnalysed {
+                    execution_sites: found.execution_sites,
+                    unparsed_sql: found.unparsed_sql,
+                };
+                (outcome, found.findings)
             }
-            Err(reason) => (FileOutcome::Skipped { reason }, Vec::new()),
+            Err(AnalyzeError::Unavailable(reason)) => {
+                (FileOutcome::NotAnalysed { reason }, Vec::new())
+            }
+            Err(other) => (
+                FileOutcome::Skipped {
+                    reason: other.to_string(),
+                },
+                Vec::new(),
+            ),
         },
-        SourceKind::Python => (
-            FileOutcome::NotAnalysed {
-                reason: "Python source analysis arrives in Milestone 4".into(),
-            },
-            Vec::new(),
-        ),
     };
     FileScan {
         path,

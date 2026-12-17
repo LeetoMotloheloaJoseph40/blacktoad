@@ -29,14 +29,14 @@ pub const RULES: &[RuleInfo] = &[
         id: "BT-SQL-001",
         title: "Untrusted-looking string interpolation in SQL execution",
         default_severity: Severity::High,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M4",
     },
     RuleInfo {
         id: "BT-SQL-002",
         title: "SQL string concatenation at execution",
         default_severity: Severity::High,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M4",
     },
     RuleInfo {
@@ -64,28 +64,28 @@ pub const RULES: &[RuleInfo] = &[
         id: "BT-SQL-006",
         title: "Unsafe SQL identifier interpolation",
         default_severity: Severity::High,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M4",
     },
     RuleInfo {
         id: "BT-SQL-007",
         title: "SQL placeholder mismatch",
         default_severity: Severity::Low,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M4",
     },
     RuleInfo {
         id: "BT-SQL-008",
         title: "Potentially unparameterised user-controlled value",
         default_severity: Severity::Medium,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M4",
     },
     RuleInfo {
         id: "BT-SQL-009",
         title: "Suspicious dynamic SQL construction",
         default_severity: Severity::Medium,
-        status: RuleStatus::Planned,
+        status: RuleStatus::Implemented,
         milestone: "M4",
     },
     RuleInfo {
@@ -124,17 +124,9 @@ mod tests {
     }
 
     #[test]
-    fn exactly_the_milestone_3_rules_are_implemented() {
-        let implemented: Vec<_> = RULES
-            .iter()
-            .filter(|r| r.status == RuleStatus::Implemented)
-            .map(|r| r.id)
-            .collect();
-        assert_eq!(
-            implemented,
-            vec!["BT-SQL-003", "BT-SQL-004", "BT-SQL-005", "BT-SQL-010"]
-        );
-        assert_eq!(implemented_count(), 4);
+    fn every_catalogued_rule_is_implemented() {
+        assert!(RULES.iter().all(|r| r.status == RuleStatus::Implemented));
+        assert_eq!(implemented_count(), 10);
     }
 
     #[test]

@@ -6,6 +6,9 @@ pub struct Ctx<'a> {
     pub file: &'a str,
     pub source: &'a str,
     pub dialect: Dialect,
+    /// `false` when `dialect` is only a default (Python findings about SQL
+    /// whose dialect nobody chose or detected); findings then report none.
+    pub dialect_known: bool,
 }
 
 /// Everything a rule decides; the rule's title comes from the catalogue so
@@ -35,7 +38,7 @@ impl Ctx<'_> {
             confidence: d.confidence,
             file: self.file.to_string(),
             line: d.line,
-            dialect: Some(self.dialect),
+            dialect: self.dialect_known.then_some(self.dialect),
             evidence: d.evidence,
             explanation: d.explanation,
             remediation: d.remediation,
@@ -66,6 +69,7 @@ mod tests {
             file: "f",
             source: "a\n  SELECT 1;  \nc",
             dialect: Dialect::Postgres,
+            dialect_known: true,
         };
         assert_eq!(ctx.source_line(2), "SELECT 1;");
         assert_eq!(ctx.source_line(99), "");
@@ -78,6 +82,7 @@ mod tests {
             file: "f",
             source: &long,
             dialect: Dialect::Postgres,
+            dialect_known: true,
         };
         let out = ctx.source_line(1);
         assert_eq!(out.chars().count(), 201);

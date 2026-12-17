@@ -204,12 +204,179 @@ fn fail_on_critical_ignores_medium_findings() {
     assert!(stdout(&o).contains("BT-SQL-004"));
 }
 
+fn python_available() -> bool {
+    let tries: [(&str, &[&str]); 3] = [("python3", &[]), ("python", &[]), ("py", &["-3"])];
+    for (prog, args) in tries {
+        let ok = Command::new(prog)
+            .args(args)
+            .args([
+                "-c",
+                "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)",
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            return true;
+        }
+    }
+    assert!(
+        std::env::var_os("BLACKTOAD_REQUIRE_PYTHON").is_none(),
+        "BLACKTOAD_REQUIRE_PYTHON is set but no Python 3.8+ was found"
+    );
+    eprintln!("skipped: no Python 3.8+ on this machine");
+    false
+}
+
 #[test]
-fn python_only_scan_is_incomplete_until_python_analysis_exists() {
+fn python_file_is_analysed_and_reports_findings() {
+    if !python_available() {
+        return;
+    }
     let f = fixtures().join("python/unsafe_fstring.py");
     let o = bin().arg("scan").arg("--file").arg(f).output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("analysed; 1 SQL execution call; complete"),
+        "{out}"
+    );
+    assert!(out.contains("BT-SQL-001"), "{out}");
+    assert!(out.contains("unsafe_fstring.py:3"), "{out}");
+}
+
+#[test]
+fn safe_python_file_is_clean() {
+    if !python_available() {
+        return;
+    }
+    let f = fixtures().join("python/safe_parameterised.py");
+    let o = bin().arg("scan").arg("--file").arg(f).output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    assert!(stdout(&o).contains("CLEAN"));
+}
+
+#[test]
+fn invalid_python_is_skipped_with_a_reason_never_clean() {
+    if !python_available() {
+        return;
+    }
+    let f = fixtures().join("python/syntax_error.py");
+    let o = bin().arg("scan").arg("--file").arg(f).output().unwrap();
+    assert_eq!(o.status.code(), Some(4), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("skipped") && out.contains("syntax error"),
+        "{out}"
+    );
+    assert!(out.contains("INCOMPLETE") && !out.contains("CLEAN"));
+}
+
+#[test]
+fn missing_python_makes_the_scan_incomplete_with_a_clear_reason() {
+    let f = fixtures().join("python/unsafe_fstring.py");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--python", "definitely-not-python-xyz"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(4), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(out.contains("not analysed"), "{out}");
+    assert!(out.contains("could not be run"), "{out}");
+    assert!(!out.contains("CLEAN"));
+}
+
+#[test]
+fn python_environment_variable_is_honoured() {
+    let f = fixtures().join("python/safe_parameterised.py");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .env("BLACKTOAD_PYTHON", "definitely-not-python-xyz")
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(4));
-    assert!(stdout(&o).contains("not analysed"));
+}
+
+#[test]
+fn sql_scans_do_not_need_python() {
+    let f = fixtures().join("sql/safe_parameterised.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args([
+            "--dialect",
+            "postgres",
+            "--python",
+            "definitely-not-python-xyz",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+}
+
+#[test]
+fn json_output_includes_python_findings_and_state() {
+    if !python_available() {
+        return;
+    }
+    let f = fixtures().join("python/placeholder_mismatch.py");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(v["files"][0]["outcome"]["state"], "python_analysed");
+    assert_eq!(v["files"][0]["outcome"]["execution_sites"], 3);
+    assert_eq!(v["summary"]["findings"], 3);
+    assert_eq!(v["findings"][0]["rule_id"], "BT-SQL-007");
+}
+
+#[test]
+fn directory_scan_covers_sql_and_python_findings() {
+    if !python_available() {
+        return;
+    }
+    let o = bin()
+        .arg("scan")
+        .arg("--path")
+        .arg(fixtures())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let out = stdout(&o);
+    for rule in [
+        "BT-SQL-001",
+        "BT-SQL-002",
+        "BT-SQL-006",
+        "BT-SQL-007",
+        "BT-SQL-008",
+        "BT-SQL-009",
+    ] {
+        assert!(out.contains(rule), "missing {rule}");
+    }
+}
+
+#[test]
+fn rules_list_shows_every_rule_implemented() {
+    let o = bin()
+        .args(["rules", "list", "--color", "never"])
+        .output()
+        .unwrap();
+    assert!(
+        stdout(&o).contains("10 rules catalogued, 10 implemented"),
+        "{}",
+        stdout(&o)
+    );
 }
 
 #[test]
@@ -420,4 +587,109 @@ fn audit_missing_sqlite_file_is_rejected() {
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn configured_safe_function_is_trusted_and_the_config_is_shown() {
+    if !python_available() {
+        return;
+    }
+    let f = fixtures().join("python/safe_function_config.py");
+    let without = bin().arg("scan").arg("--file").arg(&f).output().unwrap();
+    assert_eq!(without.status.code(), Some(1), "{}", stdout(&without));
+    assert!(stdout(&without).contains("BT-SQL-008"));
+
+    let cfg = temp_file("safe.toml", b"[python]\nsafe_functions = [\"clean\"]\n");
+    let with = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(&f)
+        .arg("--config")
+        .arg(&cfg)
+        .output()
+        .unwrap();
+    assert_eq!(with.status.code(), Some(0), "{}", stdout(&with));
+    let out = stdout(&with);
+    assert!(
+        out.contains("Configuration") && out.contains("safe functions: clean"),
+        "{out}"
+    );
+    assert!(out.contains("CLEAN"));
+}
+
+#[test]
+fn blacktoad_toml_in_the_working_directory_is_picked_up() {
+    if !python_available() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("blacktoad-cwd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("blacktoad.toml"),
+        "[python]\nsafe_functions = [\"clean\"]\n",
+    )
+    .unwrap();
+    let f = fixtures().join("python/safe_function_config.py");
+    let o = bin()
+        .current_dir(&dir)
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    assert!(stdout(&o).contains("blacktoad.toml"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn invalid_config_is_a_clear_error_and_nothing_is_scanned() {
+    let cfg = temp_file("bad.toml", b"[python]\nsafe_function = [\"x\"]\n");
+    let f = fixtures().join("sql/safe_parameterised.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .arg("--config")
+        .arg(&cfg)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stderr(&o).contains("invalid configuration"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!stdout(&o).contains("Result:"));
+}
+
+#[test]
+fn missing_explicit_config_file_is_an_error() {
+    let f = fixtures().join("sql/safe_parameterised.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .args(["--config", "no-such-config.toml"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("no-such-config.toml"));
+}
+
+#[test]
+fn json_reports_the_configuration_used() {
+    let cfg = temp_file("json.toml", b"[python]\nsafe_functions = [\"clean\"]\n");
+    let f = fixtures().join("sql/safe_parameterised.sql");
+    let o = bin()
+        .arg("scan")
+        .arg("--file")
+        .arg(f)
+        .arg("--config")
+        .arg(&cfg)
+        .args(["--format", "json", "--dialect", "postgres"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(v["config"]["python"]["safe_functions"][0], "clean");
 }

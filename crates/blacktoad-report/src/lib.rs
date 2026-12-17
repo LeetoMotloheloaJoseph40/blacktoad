@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 
 use anstyle::{AnsiColor, Style};
+use blacktoad_core::config::Config;
 use blacktoad_core::discovery::{Discovery, SourceKind};
 use blacktoad_core::rules::{RuleInfo, RuleStatus};
 use blacktoad_core::scan::{severity_counts, DialectSource, FileOutcome, FileScan, ScanStatus};
@@ -116,6 +117,25 @@ pub fn write_discovery(
     writeln!(w)
 }
 
+/// The configuration in use. Printed on every scan because declaring a
+/// function safe silences findings, and that should never be invisible.
+pub fn write_config(w: &mut dyn Write, source: Option<&str>, config: &Config) -> io::Result<()> {
+    let Some(path) = source else { return Ok(()) };
+    let bold = Style::new().bold();
+    writeln!(w, "{bold}Configuration{bold:#}")?;
+    writeln!(w, "  file:           {path}")?;
+    if config.python.safe_functions.is_empty() {
+        writeln!(w, "  safe functions: none")?;
+    } else {
+        writeln!(
+            w,
+            "  safe functions: {} (their results are trusted and not reported)",
+            config.python.safe_functions.join(", ")
+        )?;
+    }
+    writeln!(w)
+}
+
 fn candidates_label(c: &[Dialect]) -> String {
     c.iter()
         .map(|d| d.to_string())
@@ -181,6 +201,31 @@ pub fn write_scan_results(w: &mut dyn Write, scans: &[FileScan]) -> io::Result<(
                         sum.diagnostics.len() - MAX_LISTED_DIAGNOSTICS
                     )?;
                 }
+            }
+            FileOutcome::PythonAnalysed {
+                execution_sites,
+                unparsed_sql,
+            } => {
+                let state = if *unparsed_sql == 0 {
+                    complete += 1;
+                    format!("{ok}complete{ok:#}")
+                } else {
+                    incomplete += 1;
+                    format!(
+                        "{warn}INCOMPLETE ({} could not be parsed){warn:#}",
+                        plural(*unparsed_sql, "SQL string", "SQL strings")
+                    )
+                };
+                writeln!(
+                    w,
+                    "  [{kind}] {}\n        analysed; {}; {state}",
+                    scan.path,
+                    plural(
+                        *execution_sites,
+                        "SQL execution call",
+                        "SQL execution calls"
+                    )
+                )?;
             }
             FileOutcome::Skipped { reason } => {
                 other += 1;
@@ -314,6 +359,7 @@ pub fn scan_json(
     dialect: Option<Dialect>,
     status: ScanStatus,
     fail_on: Severity,
+    config: Option<(&str, &Config)>,
 ) -> Result<String, serde_json::Error> {
     let findings: Vec<&Finding> = scans.iter().flat_map(|s| &s.findings).collect();
     let by_severity: serde_json::Map<String, Value> = severity_counts(scans)
@@ -327,6 +373,10 @@ pub fn scan_json(
         "exit_code": status.exit_status().code(),
         "fail_on": fail_on,
         "dialect": dialect,
+        "config": config.map(|(path, c)| json!({
+            "path": path,
+            "python": { "safe_functions": c.python.safe_functions },
+        })),
         "rules_implemented": blacktoad_core::rules::implemented_count(),
         "rules_total": blacktoad_core::rules::RULES.len(),
         "summary": {
@@ -421,6 +471,31 @@ mod tests {
     }
 
     #[test]
+    fn python_files_show_execution_sites_and_unparsed_sql() {
+        let py = |unparsed| FileScan {
+            path: "app.py".into(),
+            kind: SourceKind::Python,
+            outcome: FileOutcome::PythonAnalysed {
+                execution_sites: 3,
+                unparsed_sql: unparsed,
+            },
+            findings: Vec::new(),
+        };
+        let mut w = plain();
+        write_scan_results(&mut w, &[py(0), py(2)]).unwrap();
+        let out = text(w);
+        assert!(
+            out.contains("analysed; 3 SQL execution calls; complete"),
+            "{out}"
+        );
+        assert!(
+            out.contains("INCOMPLETE (2 SQL strings could not be parsed)"),
+            "{out}"
+        );
+        assert!(out.contains("1 fully parsed, 1 incomplete"));
+    }
+
+    #[test]
     fn skipped_and_unanalysed_files_are_listed_with_reasons() {
         let scans = vec![
             FileScan {
@@ -507,7 +582,7 @@ mod tests {
         write_findings(&mut w, &[parsed("a.sql", 0, 1)]).unwrap();
         let out = text(w);
         assert!(out.contains("none from the rules that ran"));
-        assert!(out.contains("4 of 10 rules are implemented"));
+        assert!(out.contains("10 of 10 rules are implemented"));
     }
 
     #[test]
@@ -528,7 +603,7 @@ mod tests {
     fn scan_json_reports_status_summary_and_flat_findings() {
         let mut scan = parsed("a.sql", 0, 1);
         scan.findings = vec![sample_finding(Severity::High)];
-        let json = scan_json(&[scan], None, ScanStatus::Findings, Severity::Low).unwrap();
+        let json = scan_json(&[scan], None, ScanStatus::Findings, Severity::Low, None).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["status"], "findings");
         assert_eq!(v["exit_code"], 1);
@@ -538,13 +613,40 @@ mod tests {
         assert_eq!(v["findings"][0]["rule_id"], "BT-SQL-004");
         assert_eq!(v["files"][0]["outcome"]["state"], "parsed");
         assert!(v["files"][0].get("findings").is_none());
-        assert_eq!(v["rules_implemented"], 4);
+        assert_eq!(v["rules_implemented"], 10);
+    }
+
+    #[test]
+    fn config_is_shown_in_text_and_json() {
+        let config =
+            Config::parse("[python]\nsafe_functions = [\"clean\", \"utils.q\"]\n").unwrap();
+        let mut w = plain();
+        write_config(&mut w, Some("blacktoad.toml"), &config).unwrap();
+        let out = text(w);
+        assert!(
+            out.contains("blacktoad.toml") && out.contains("clean, utils.q"),
+            "{out}"
+        );
+        let mut w = plain();
+        write_config(&mut w, None, &Config::default()).unwrap();
+        assert!(text(w).is_empty());
+
+        let json = scan_json(
+            &[parsed("a.sql", 0, 1)],
+            None,
+            ScanStatus::Clean,
+            Severity::Low,
+            Some(("blacktoad.toml", &config)),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["config"]["python"]["safe_functions"][1], "utils.q");
     }
 
     #[test]
     fn incomplete_json_has_no_clean_status() {
         let scan = parsed("a.sql", 1, 0);
-        let json = scan_json(&[scan], None, ScanStatus::Incomplete, Severity::Low).unwrap();
+        let json = scan_json(&[scan], None, ScanStatus::Incomplete, Severity::Low, None).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["status"], "incomplete");
         assert_eq!(v["summary"]["files_fully_analysed"], 0);

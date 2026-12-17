@@ -17,10 +17,12 @@ serde = { version = "1", features = ["derive"] }
 sqlparser = { version = "0.55", default-features = false, features = ["std", "visitor"] }
 serde_json = "1"
 thiserror = "1"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 blacktoad-core = { path = "crates/blacktoad-core" }
 blacktoad-parser = { path = "crates/blacktoad-parser" }
+blacktoad-python = { path = "crates/blacktoad-python" }
 blacktoad-report = { path = "crates/blacktoad-report" }
 blacktoad-rules = { path = "crates/blacktoad-rules" }
 

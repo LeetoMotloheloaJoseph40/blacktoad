@@ -1,0 +1,14 @@
+[package]
+name = "blacktoad-python"
+description = "Bridge to the optional Python analysis helper (JSON Lines over a child process)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+blacktoad-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

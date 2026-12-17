@@ -64,6 +64,13 @@ impl ParseSummary {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum FileOutcome {
     Parsed(ParseSummary),
+    /// A Python file analysed by the Python helper.
+    PythonAnalysed {
+        /// Calls that execute SQL.
+        execution_sites: usize,
+        /// SQL string literals the SQL parser could not read.
+        unparsed_sql: usize,
+    },
     /// The file could not be read (too large, unreadable, wrong encoding).
     Skipped {
         reason: String,
@@ -87,7 +94,11 @@ pub struct FileScan {
 impl FileScan {
     /// `true` when every part of the file was checked by an analyser.
     pub fn is_fully_analysed(&self) -> bool {
-        matches!(&self.outcome, FileOutcome::Parsed(s) if s.is_complete())
+        match &self.outcome {
+            FileOutcome::Parsed(s) => s.is_complete(),
+            FileOutcome::PythonAnalysed { unparsed_sql, .. } => *unparsed_sql == 0,
+            _ => false,
+        }
     }
 }
 
@@ -272,6 +283,29 @@ mod tests {
             ScanStatus::Clean
         );
         assert_eq!(scan_status(&[], Severity::Low), ScanStatus::Clean);
+    }
+
+    #[test]
+    fn python_files_are_fully_analysed_only_without_unparsed_sql() {
+        let ok = scan(
+            FileOutcome::PythonAnalysed {
+                execution_sites: 2,
+                unparsed_sql: 0,
+            },
+            vec![],
+        );
+        assert_eq!(scan_status(&[ok], Severity::Low), ScanStatus::Clean);
+        let partial = scan(
+            FileOutcome::PythonAnalysed {
+                execution_sites: 2,
+                unparsed_sql: 1,
+            },
+            vec![],
+        );
+        assert_eq!(
+            scan_status(&[partial], Severity::Low),
+            ScanStatus::Incomplete
+        );
     }
 
     #[test]

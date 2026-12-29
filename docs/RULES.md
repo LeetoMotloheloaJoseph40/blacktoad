@@ -83,3 +83,21 @@ Values are tracked through callers only within the same file (not across files),
 | 2 | Invalid input or runtime failure |
 | 3 | Capability not implemented (`audit`) |
 | 4 | Incomplete analysis (including Python files when no Python is installed); not a clean result |
+
+## Database rules (Milestone 5)
+
+These come from `blacktoad audit` and describe a live database, not source code. Their findings have no line number (`line` is 0 in JSON). See [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md) for what each engine checks, what is not checked, and how to create a read-only audit account.
+
+| Rule | Default severity | Meaning |
+|---|---|---|
+| BT-DB-001 | high (low on loopback) | This audit's own connection is not encrypted |
+| BT-DB-002 | medium (high for superuser, admin or ALL PRIVILEGES) | The audit account can modify data or administer the server |
+| BT-DB-003 | medium (high when TLS is off entirely) | The server does not enforce encrypted connections |
+| BT-DB-004 | medium | New passwords use a weak scheme (MD5, `mysql_native_password`) |
+| BT-DB-005 | medium (high for accounts with no password) | PUBLIC can write tables or create in a schema; anonymous or password-less accounts |
+| BT-DB-006 | high | A SECURITY DEFINER function with no fixed `search_path` |
+| BT-DB-007 | medium (low for logging, high for file functions in a SQLite schema) | Risky server or database setting |
+| BT-DB-008 | info | Column names that suggest stored secrets (names only; no data is read) |
+| BT-DB-009 | medium (high if writable) | A SQLite file readable or writable by every local user |
+
+Dynamic SQL inside stored routines is reported as BT-SQL-003.

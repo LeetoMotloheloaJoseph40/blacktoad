@@ -95,6 +95,69 @@ pub const RULES: &[RuleInfo] = &[
         status: RuleStatus::Implemented,
         milestone: "M3",
     },
+    RuleInfo {
+        id: "BT-DB-001",
+        title: "Unencrypted database connection",
+        default_severity: Severity::High,
+        status: RuleStatus::Implemented,
+        milestone: "M5",
+    },
+    RuleInfo {
+        id: "BT-DB-002",
+        title: "Audit account can modify data or administer the server",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Implemented,
+        milestone: "M5",
+    },
+    RuleInfo {
+        id: "BT-DB-003",
+        title: "Server does not enforce encrypted connections",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Implemented,
+        milestone: "M5",
+    },
+    RuleInfo {
+        id: "BT-DB-004",
+        title: "Weak password storage setting",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Implemented,
+        milestone: "M5",
+    },
+    RuleInfo {
+        id: "BT-DB-005",
+        title: "Overly broad object or account privileges",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Implemented,
+        milestone: "M5",
+    },
+    RuleInfo {
+        id: "BT-DB-006",
+        title: "SECURITY DEFINER routine without a fixed search_path",
+        default_severity: Severity::High,
+        status: RuleStatus::Implemented,
+        milestone: "M5",
+    },
+    RuleInfo {
+        id: "BT-DB-007",
+        title: "Risky server or database setting",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Implemented,
+        milestone: "M5",
+    },
+    RuleInfo {
+        id: "BT-DB-008",
+        title: "Sensitive-looking column names",
+        default_severity: Severity::Info,
+        status: RuleStatus::Implemented,
+        milestone: "M5",
+    },
+    RuleInfo {
+        id: "BT-DB-009",
+        title: "Database file is accessible to other users",
+        default_severity: Severity::Medium,
+        status: RuleStatus::Implemented,
+        milestone: "M5",
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static RuleInfo> {
@@ -114,19 +177,23 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalogue_has_ten_unique_sequential_ids() {
-        assert_eq!(RULES.len(), 10);
+    fn catalogue_ids_are_unique_and_sequential_within_each_family() {
         let ids: HashSet<_> = RULES.iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 10);
-        for (i, r) in RULES.iter().enumerate() {
-            assert_eq!(r.id, format!("BT-SQL-{:03}", i + 1));
+        assert_eq!(ids.len(), RULES.len());
+        for (prefix, count) in [("BT-SQL", 10), ("BT-DB", 9)] {
+            let family: Vec<_> = RULES.iter().filter(|r| r.id.starts_with(prefix)).collect();
+            assert_eq!(family.len(), count, "{prefix}");
+            for (i, r) in family.iter().enumerate() {
+                assert_eq!(r.id, format!("{prefix}-{:03}", i + 1));
+            }
         }
+        assert_eq!(RULES.len(), 19);
     }
 
     #[test]
     fn every_catalogued_rule_is_implemented() {
         assert!(RULES.iter().all(|r| r.status == RuleStatus::Implemented));
-        assert_eq!(implemented_count(), 10);
+        assert_eq!(implemented_count(), 19);
     }
 
     #[test]

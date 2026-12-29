@@ -39,6 +39,23 @@ pub fn analyse_sql(file: &str, source: &str, outcome: &ParseOutcome) -> Vec<Find
     findings
 }
 
+/// Run the token-level dynamic SQL rule (BT-SQL-003) over the body of a stored
+/// routine read from a live database. `object` names the routine and becomes
+/// the finding's location; line numbers are relative to `source`.
+pub fn analyse_routine(
+    object: &str,
+    source: &str,
+    dialect: blacktoad_core::Dialect,
+) -> Vec<Finding> {
+    let ctx = Ctx {
+        file: object,
+        source,
+        dialect,
+        dialect_known: true,
+    };
+    dynamic_sql::check(&ctx)
+}
+
 #[cfg(test)]
 pub(crate) mod test_util {
     use blacktoad_core::{Dialect, Finding};

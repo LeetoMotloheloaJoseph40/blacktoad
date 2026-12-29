@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 
 use anstyle::{AnsiColor, Style};
+use blacktoad_core::audit::{AuditReport, CheckStatus};
 use blacktoad_core::config::Config;
 use blacktoad_core::discovery::{Discovery, SourceKind};
 use blacktoad_core::rules::{RuleInfo, RuleStatus};
@@ -262,8 +263,19 @@ fn confidence_label(f: &Finding) -> &'static str {
 /// Findings, most severe first. Every finding shows its evidence and its
 /// limitations so the reader can judge it instead of trusting it blindly.
 pub fn write_findings(w: &mut dyn Write, scans: &[FileScan]) -> io::Result<()> {
+    let all: Vec<&Finding> = scans.iter().flat_map(|s| &s.findings).collect();
+    write_finding_list(w, &all, &severity_counts(scans))
+}
+
+/// Findings, most severe first. Every finding shows its evidence and its
+/// limitations so the reader can judge it instead of trusting it blindly.
+fn write_finding_list(
+    w: &mut dyn Write,
+    findings: &[&Finding],
+    counts: &[(Severity, usize)],
+) -> io::Result<()> {
     let bold = Style::new().bold();
-    let mut all: Vec<&Finding> = scans.iter().flat_map(|s| &s.findings).collect();
+    let mut all: Vec<&Finding> = findings.to_vec();
     all.sort_by(|a, b| {
         (std::cmp::Reverse(a.severity), &a.file, a.line, &a.rule_id).cmp(&(
             std::cmp::Reverse(b.severity),
@@ -298,7 +310,12 @@ pub fn write_findings(w: &mut dyn Write, scans: &[FileScan]) -> io::Result<()> {
             f.title,
             confidence_label(f)
         )?;
-        writeln!(w, "    at:       {}:{}  [{dialect}]", f.file, f.line)?;
+        // Database findings have no line number (line 0).
+        if f.line == 0 {
+            writeln!(w, "    at:       {}  [{dialect}]", f.file)?;
+        } else {
+            writeln!(w, "    at:       {}:{}  [{dialect}]", f.file, f.line)?;
+        }
         writeln!(w, "    evidence: {}", f.evidence)?;
         writeln!(w, "    why:      {}", f.explanation)?;
         writeln!(w, "    fix:      {}", f.remediation)?;
@@ -313,8 +330,8 @@ pub fn write_findings(w: &mut dyn Write, scans: &[FileScan]) -> io::Result<()> {
             all.len() - MAX_LISTED_FINDINGS
         )?;
     }
-    let counts: Vec<String> = severity_counts(scans)
-        .into_iter()
+    let counts: Vec<String> = counts
+        .iter()
         .filter(|(_, n)| *n > 0)
         .map(|(sev, n)| format!("{n} {sev}"))
         .collect();
@@ -324,6 +341,90 @@ pub fn write_findings(w: &mut dyn Write, scans: &[FileScan]) -> io::Result<()> {
         plural(all.len(), "finding", "findings"),
         counts.join(", ")
     )
+}
+
+/// The audit view: who ran it, every check with what it read and how it
+/// ended, then the findings. A skipped check is shown as skipped, so it can
+/// never be mistaken for a pass.
+pub fn write_audit(w: &mut dyn Write, report: &AuditReport) -> io::Result<()> {
+    let bold = Style::new().bold();
+    let ok = Style::new().fg_color(Some(AnsiColor::Green.into()));
+    let warn = Style::new().fg_color(Some(AnsiColor::Yellow.into()));
+    let dim = Style::new().fg_color(Some(AnsiColor::BrightBlack.into()));
+    writeln!(w, "{bold}Audit target{bold:#}")?;
+    writeln!(w, "  database: {}", report.database)?;
+    writeln!(w, "  target:   {}", report.target)?;
+    writeln!(w, "  server:   {}", report.server_version)?;
+    writeln!(w, "  account:  {}", report.account)?;
+    writeln!(
+        w,
+        "  mode:     read-only (catalogs and settings only; no table data is read)"
+    )?;
+    for message in &report.warnings {
+        writeln!(w, "  {warn}warning:{warn:#} {message}")?;
+    }
+    writeln!(w, "\n{bold}Checks{bold:#}")?;
+    for c in &report.checks {
+        let (label, style) = match &c.status {
+            CheckStatus::Passed => ("passed".to_string(), ok),
+            CheckStatus::Findings { count } => (
+                format!("{} reported", plural(*count, "finding", "findings")),
+                warn,
+            ),
+            CheckStatus::Partial { .. } => ("PARTIAL".to_string(), warn),
+            CheckStatus::Skipped { .. } => ("SKIPPED".to_string(), warn),
+            CheckStatus::NotApplicable { .. } => ("not applicable".to_string(), dim),
+        };
+        writeln!(w, "  {style}[{label}]{style:#} {}  {}", c.rule_id, c.title)?;
+        writeln!(w, "        reads: {}", c.reads)?;
+        match &c.status {
+            CheckStatus::Partial { reason }
+            | CheckStatus::Skipped { reason }
+            | CheckStatus::NotApplicable { reason } => writeln!(w, "        note:  {reason}")?,
+            _ => {}
+        }
+    }
+    writeln!(w)?;
+    let all: Vec<&Finding> = report.findings.iter().collect();
+    let counts: Vec<(Severity, usize)> = [
+        Severity::Critical,
+        Severity::High,
+        Severity::Medium,
+        Severity::Low,
+        Severity::Info,
+    ]
+    .into_iter()
+    .map(|sev| (sev, all.iter().filter(|f| f.severity == sev).count()))
+    .collect();
+    write_finding_list(w, &all, &counts)
+}
+
+/// JSON report of an audit, with the same status and exit code semantics as a scan.
+pub fn audit_json(
+    report: &AuditReport,
+    status: ScanStatus,
+    fail_on: Severity,
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(&json!({
+        "tool": "blacktoad",
+        "version": VERSION,
+        "command": "audit",
+        "status": status.as_str(),
+        "exit_code": status.exit_status().code(),
+        "fail_on": fail_on,
+        "database": report.database,
+        "target": report.target,
+        "server_version": report.server_version,
+        "account": report.account,
+        "warnings": report.warnings,
+        "checks": report.checks,
+        "findings": report.findings,
+        "summary": {
+            "checks": report.checks.len(),
+            "checks_incomplete": report.checks.iter().filter(|c| c.is_incomplete()).count(),
+            "findings": report.findings.len(),
+        },
+    }))
 }
 
 /// The last line of a scan. "clean" is printed only when everything was
@@ -415,13 +516,13 @@ mod tests {
         for r in RULES {
             assert!(out.contains(r.id));
         }
-        assert!(out.contains("10 rules catalogued"));
+        assert!(out.contains("19 rules catalogued"));
     }
 
     #[test]
     fn rules_json_is_valid_and_complete() {
         let v: Value = serde_json::from_str(&rules_json(RULES).unwrap()).unwrap();
-        assert_eq!(v["rules"].as_array().unwrap().len(), 10);
+        assert_eq!(v["rules"].as_array().unwrap().len(), 19);
         assert_eq!(v["rules"][0]["id"], "BT-SQL-001");
         assert_eq!(v["rules"][0]["default_severity"], "high");
     }
@@ -576,13 +677,84 @@ mod tests {
         assert!(out.contains("2 findings (1 high, 1 medium)"));
     }
 
+    fn sample_audit() -> AuditReport {
+        use blacktoad_core::audit::CheckResult;
+        let check = |rule: &str, status| CheckResult {
+            rule_id: rule.into(),
+            title: format!("title {rule}"),
+            reads: format!("reads for {rule}"),
+            status,
+        };
+        let mut finding = sample_finding(Severity::High);
+        finding.file = "postgres://u:****@h/db#public.f".into();
+        finding.line = 0;
+        AuditReport {
+            database: Dialect::Postgres,
+            target: "postgres://u:****@h/db".into(),
+            server_version: "16.1".into(),
+            account: "auditor".into(),
+            checks: vec![
+                check("BT-DB-001", CheckStatus::Passed),
+                check("BT-DB-006", CheckStatus::Findings { count: 1 }),
+                check(
+                    "BT-DB-005",
+                    CheckStatus::Skipped {
+                        reason: "permission denied".into(),
+                    },
+                ),
+                check(
+                    "BT-DB-009",
+                    CheckStatus::NotApplicable {
+                        reason: "not a file".into(),
+                    },
+                ),
+            ],
+            findings: vec![finding],
+            warnings: vec!["certificate check off".into()],
+        }
+    }
+
+    #[test]
+    fn audit_view_lists_every_check_with_what_it_read_and_never_hides_skips() {
+        let mut w = plain();
+        write_audit(&mut w, &sample_audit()).unwrap();
+        let out = text(w);
+        assert!(out.contains("account:  auditor"), "{out}");
+        assert!(out.contains("no table data is read"));
+        assert!(out.contains("warning: certificate check off"));
+        assert!(out.contains("[passed] BT-DB-001"));
+        assert!(out.contains("[1 finding reported] BT-DB-006"));
+        assert!(out.contains("[SKIPPED] BT-DB-005"));
+        assert!(out.contains("note:  permission denied"));
+        assert!(out.contains("[not applicable] BT-DB-009"));
+        assert!(out.contains("reads: reads for BT-DB-005"));
+        // A database finding has no line number.
+        assert!(
+            out.contains("at:       postgres://u:****@h/db#public.f  [postgres]"),
+            "{out}"
+        );
+        assert!(!out.contains("#public.f:0"));
+    }
+
+    #[test]
+    fn audit_json_has_status_checks_and_findings() {
+        let json = audit_json(&sample_audit(), ScanStatus::Findings, Severity::Low).unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["command"], "audit");
+        assert_eq!(v["status"], "findings");
+        assert_eq!(v["exit_code"], 1);
+        assert_eq!(v["checks"][2]["status"]["state"], "skipped");
+        assert_eq!(v["summary"]["checks_incomplete"], 1);
+        assert_eq!(v["findings"][0]["line"], 0);
+    }
+
     #[test]
     fn empty_findings_say_how_many_rules_ran() {
         let mut w = plain();
         write_findings(&mut w, &[parsed("a.sql", 0, 1)]).unwrap();
         let out = text(w);
         assert!(out.contains("none from the rules that ran"));
-        assert!(out.contains("10 of 10 rules are implemented"));
+        assert!(out.contains("19 of 19 rules are implemented"));
     }
 
     #[test]
@@ -613,7 +785,7 @@ mod tests {
         assert_eq!(v["findings"][0]["rule_id"], "BT-SQL-004");
         assert_eq!(v["files"][0]["outcome"]["state"], "parsed");
         assert!(v["files"][0].get("findings").is_none());
-        assert_eq!(v["rules_implemented"], 10);
+        assert_eq!(v["rules_implemented"], 19);
     }
 
     #[test]

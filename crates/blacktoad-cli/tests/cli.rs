@@ -49,7 +49,7 @@ fn rules_list_json_is_valid() {
         .unwrap();
     assert_eq!(o.status.code(), Some(0));
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
-    assert_eq!(v["rules"].as_array().unwrap().len(), 10);
+    assert_eq!(v["rules"].as_array().unwrap().len(), 19);
 }
 
 #[test]
@@ -373,7 +373,7 @@ fn rules_list_shows_every_rule_implemented() {
         .output()
         .unwrap();
     assert!(
-        stdout(&o).contains("10 rules catalogued, 10 implemented"),
+        stdout(&o).contains("19 rules catalogued, 19 implemented"),
         "{}",
         stdout(&o)
     );
@@ -535,22 +535,21 @@ fn scan_says_python_is_not_analysed_yet() {
 }
 
 #[test]
-fn audit_redacts_password_everywhere() {
+fn audit_connection_failure_is_an_error_and_never_shows_the_password() {
     let o = bin()
         .args([
             "audit",
             "--database",
             "postgres",
             "--url",
-            "postgres://u:hunter2@h/db",
+            "postgres://u:hunter2@127.0.0.1:1/db",
         ])
         .env_remove("BLACKTOAD_DATABASE_URL")
         .output()
         .unwrap();
-    assert_eq!(o.status.code(), Some(3));
-    assert!(!stdout(&o).contains("hunter2"));
-    assert!(!stderr(&o).contains("hunter2"));
-    assert!(stdout(&o).contains("u:****@h/db"));
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("cannot connect"), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("hunter2") && !stderr(&o).contains("hunter2"));
 }
 
 #[test]
@@ -570,14 +569,18 @@ fn audit_rejects_scheme_mismatch_without_leaking() {
 }
 
 #[test]
-fn audit_reads_url_from_environment() {
+fn audit_reads_url_from_environment_and_scrubs_it_from_errors() {
     let o = bin()
         .args(["audit", "--database", "mysql"])
-        .env("BLACKTOAD_DATABASE_URL", "mysql://u:envsecret@h/db")
+        .env(
+            "BLACKTOAD_DATABASE_URL",
+            "mysql://u:envsecret@127.0.0.1:1/db",
+        )
         .output()
         .unwrap();
-    assert_eq!(o.status.code(), Some(3));
-    assert!(!stdout(&o).contains("envsecret"));
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("cannot connect"), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("envsecret") && !stderr(&o).contains("envsecret"));
 }
 
 #[test]
@@ -692,4 +695,185 @@ fn json_reports_the_configuration_used() {
         .unwrap();
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(v["config"]["python"]["safe_functions"][0], "clean");
+}
+
+// ------------------------------------------------------------------ audit CLI
+
+fn sqlite_file(name: &str, setup: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("blacktoad-cli-db-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let _ = std::fs::remove_file(&path);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(setup).unwrap();
+    drop(conn);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    path
+}
+
+fn audit_sqlite(path: &std::path::Path) -> Command {
+    let mut c = bin();
+    c.args(["audit", "--database", "sqlite", "--url"])
+        .arg(path)
+        .env_remove("BLACKTOAD_DATABASE_URL");
+    c
+}
+
+#[test]
+fn audit_of_a_clean_sqlite_file_explains_every_check_and_exits_zero() {
+    let db = sqlite_file("clean.db", "CREATE TABLE notes (id INTEGER, body TEXT);");
+    let o = audit_sqlite(&db).output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("read-only") && out.contains("no table data is read"),
+        "{out}"
+    );
+    assert!(out.contains("[not applicable] BT-DB-001"), "{out}");
+    assert!(out.contains("reads: "), "{out}");
+    assert!(out.contains("CLEAN"), "{out}");
+    assert!(!out.contains("INCOMPLETE"));
+}
+
+#[test]
+fn audit_info_findings_respect_fail_on() {
+    let db = sqlite_file(
+        "secrets.db",
+        "CREATE TABLE users (id INTEGER, password TEXT);",
+    );
+    let default = audit_sqlite(&db).output().unwrap();
+    assert_eq!(
+        default.status.code(),
+        Some(0),
+        "Info is below the default threshold"
+    );
+    assert!(stdout(&default).contains("BT-DB-008"));
+    let strict = audit_sqlite(&db)
+        .args(["--fail-on", "info"])
+        .output()
+        .unwrap();
+    assert_eq!(strict.status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_flags_a_world_readable_database_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = sqlite_file("open.db", "CREATE TABLE t (id INTEGER);");
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let o = audit_sqlite(&db).output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    assert!(stdout(&o).contains("BT-DB-009") && stdout(&o).contains("0644"));
+}
+
+#[test]
+fn audit_json_has_checks_findings_status_and_exit_code() {
+    let db = sqlite_file(
+        "json.db",
+        "CREATE TABLE users (id INTEGER, api_token TEXT);",
+    );
+    let o = audit_sqlite(&db)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(v["command"], "audit");
+    assert_eq!(v["database"], "sqlite");
+    assert_eq!(v["status"], "clean");
+    assert_eq!(v["exit_code"], 0);
+    assert!(v["checks"].as_array().unwrap().len() >= 5);
+    assert_eq!(v["findings"][0]["rule_id"], "BT-DB-008");
+    assert_eq!(v["findings"][0]["line"], 0);
+}
+
+#[test]
+fn audit_rejects_a_file_that_is_not_a_database() {
+    let path = temp_file("plain.db", b"just some text, not a database at all......");
+    let o = audit_sqlite(&path).output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stderr(&o).contains("not a SQLite database") || stderr(&o).contains("not readable"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+fn live_addr(var: &str) -> Option<String> {
+    match std::env::var(var) {
+        Ok(v) if !v.is_empty() => Some(v),
+        _ => {
+            assert!(
+                std::env::var_os("BLACKTOAD_REQUIRE_DATABASES").is_none(),
+                "BLACKTOAD_REQUIRE_DATABASES is set but {var} is not"
+            );
+            eprintln!("skipped: {var} is not set");
+            None
+        }
+    }
+}
+
+#[test]
+fn audit_postgres_end_to_end_never_prints_the_password() {
+    let Some(addr) = live_addr("BLACKTOAD_TEST_POSTGRES_ADDR") else {
+        return;
+    };
+    let url = format!("postgres://bt_readonly:readonly_pw@{addr}/bt_test");
+    let o = bin()
+        .args(["audit", "--database", "postgres", "--url", &url])
+        .args(["--accept-invalid-certs", "--allow-plaintext"])
+        .env_remove("BLACKTOAD_DATABASE_URL")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}{}", stdout(&o), stderr(&o));
+    let out = stdout(&o);
+    for rule in [
+        "BT-DB-002",
+        "BT-DB-005",
+        "BT-DB-006",
+        "BT-SQL-003",
+        "BT-DB-008",
+    ] {
+        assert!(out.contains(rule), "missing {rule}");
+    }
+    assert!(out.contains("bt_readonly:****@"));
+    assert!(!out.contains("readonly_pw") && !stderr(&o).contains("readonly_pw"));
+}
+
+#[test]
+fn audit_mysql_reports_skipped_checks_as_incomplete_not_clean() {
+    let Some(addr) = live_addr("BLACKTOAD_TEST_MYSQL_ADDR") else {
+        return;
+    };
+    let url = format!("mysql://bt_readonly:readonly_pw@{addr}/bt_test");
+    let run = |extra: &[&str]| {
+        bin()
+            .args([
+                "audit",
+                "--database",
+                "mysql",
+                "--url",
+                &url,
+                "--accept-invalid-certs",
+            ])
+            .args(extra)
+            .env_remove("BLACKTOAD_DATABASE_URL")
+            .output()
+            .unwrap()
+    };
+    // The account cannot read mysql.user, so that check is SKIPPED. With nothing
+    // above the threshold the result is INCOMPLETE (exit 4), never CLEAN.
+    let o = run(&["--fail-on", "critical"]);
+    assert_eq!(o.status.code(), Some(4), "{}{}", stdout(&o), stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("[SKIPPED] BT-DB-005") && out.contains("INCOMPLETE"),
+        "{out}"
+    );
+    assert!(!out.contains("CLEAN"));
+    // At the default threshold the findings win (exit 1).
+    assert_eq!(run(&[]).status.code(), Some(1));
 }

@@ -29,6 +29,78 @@ pub fn redact_connection_string(input: &str) -> String {
     redact_key_values(&redact_url_userinfo(input))
 }
 
+/// The secret values `redact_connection_string` would mask in `input`.
+pub fn secrets(input: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    if let Some(scheme_end) = input.find("://") {
+        let rest = &input[scheme_end + 3..];
+        let head_end = rest.find(['?', '#']).unwrap_or(rest.len());
+        let head = &rest[..head_end];
+        if let Some(at) = head.rfind('@') {
+            let userinfo = &head[..at];
+            if let Some(colon) = userinfo.find(':') {
+                found.push(userinfo[colon + 1..].to_string());
+            }
+        }
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        while i < chars.len() && chars[i] != '=' && !DELIMS.contains(&chars[i]) {
+            i += 1;
+        }
+        let key: String = chars[start..i].iter().collect();
+        if i < chars.len() && chars[i] == '=' {
+            i += 1;
+            let value_start = i;
+            if i < chars.len() && chars[i] == '\'' {
+                i += 1;
+                while i < chars.len() && chars[i] != '\'' {
+                    i += if chars[i] == '\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(chars.len());
+            } else if i < chars.len() && chars[i] == '{' {
+                while i < chars.len() && chars[i] != '}' {
+                    i += 1;
+                }
+                i = (i + 1).min(chars.len());
+            } else {
+                while i < chars.len() && !is_value_end(chars[i], true) {
+                    i += 1;
+                }
+            }
+            if is_sensitive_key(&key) {
+                let raw: String = chars[value_start..i.min(chars.len())].iter().collect();
+                let trimmed = raw
+                    .trim_matches(|c| c == '\'' || c == '{' || c == '}')
+                    .to_string();
+                found.push(raw);
+                found.push(trimmed);
+            }
+        } else if i < chars.len() {
+            i += 1;
+        }
+    }
+    found.retain(|s| !s.is_empty());
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Make an error message safe to show: the raw connection string is replaced
+/// by its redacted form and any secret value inside it is masked, longest
+/// first, wherever it appears.
+pub fn scrub(message: &str, connection: &str) -> String {
+    let mut out = message.replace(connection, &redact_connection_string(connection));
+    let mut secrets = secrets(connection);
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for secret in secrets {
+        out = out.replace(&secret, MASK);
+    }
+    out
+}
+
 fn redact_url_userinfo(input: &str) -> String {
     let Some(scheme_end) = input.find("://") else {
         return input.to_string();
@@ -191,6 +263,27 @@ mod tests {
         assert_eq!(redact_connection_string(r".\app.db"), r".\app.db");
         let once = redact_connection_string("postgres://u:pw@h/db");
         assert_eq!(redact_connection_string(&once), once);
+    }
+
+    #[test]
+    fn finds_secrets_in_every_supported_form() {
+        assert_eq!(secrets("postgres://u:hunter2@h/db"), vec!["hunter2"]);
+        assert_eq!(secrets("mysql://u@h/db?password=abc&x=1"), vec!["abc"]);
+        assert!(secrets("postgres://u@h/db").is_empty());
+        assert!(secrets(r".\app.db").is_empty());
+        let quoted = secrets("host=h password='my secret' user=u");
+        assert!(quoted.contains(&"my secret".to_string()));
+    }
+
+    #[test]
+    fn scrub_removes_urls_and_bare_secrets_from_messages() {
+        let url = "postgres://admin:s3cr3t@db.example.com/app";
+        let msg =
+            format!("connect to {url} failed: password authentication failed (s3cr3t rejected)");
+        let out = scrub(&msg, url);
+        assert!(!out.contains("s3cr3t"), "{out}");
+        assert!(out.contains("admin:****@db.example.com"));
+        assert_eq!(scrub("no secrets here", url), "no secrets here");
     }
 
     #[test]

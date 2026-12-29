@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -49,3 +50,42 @@ jobs:
       - run: python -m pip install pytest
       - run: python -m pytest
         working-directory: python
+
+  # Audits against real PostgreSQL and MySQL servers prepared with the scripts
+  # in tests/database. A missing server fails the job instead of skipping tests.
+  database:
+    runs-on: ubuntu-latest
+    env:
+      BLACKTOAD_REQUIRE_DATABASES: "1"
+      BLACKTOAD_TEST_POSTGRES_ADDR: 127.0.0.1:5432
+      BLACKTOAD_TEST_MYSQL_ADDR: 127.0.0.1:3306
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres_pw
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root_pw
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot_pw"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config postgresql-client
+      - run: sudo apt-get install -y mysql-client || sudo apt-get install -y default-mysql-client
+      - name: Prepare PostgreSQL
+        run: PGPASSWORD=postgres_pw psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -q -f tests/database/postgres_setup.sql
+      - name: Prepare MySQL
+        run: mysql -h 127.0.0.1 -uroot -proot_pw < tests/database/mysql_setup.sql
+      - run: cargo test --workspace --locked

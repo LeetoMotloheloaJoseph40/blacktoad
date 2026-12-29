@@ -1,11 +1,26 @@
 [package]
 name = "blacktoad-connectors"
-description = "BlackToad connectors crate (implementation arrives in a later milestone)"
+description = "Read-only database auditing for PostgreSQL, MySQL and SQLite"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["postgres", "mysql", "sqlite"]
+postgres = ["dep:postgres", "dep:postgres-native-tls", "dep:native-tls"]
+mysql = ["dep:mysql", "dep:native-tls"]
+sqlite = ["dep:rusqlite"]
+
 [dependencies]
 blacktoad-core.workspace = true
+blacktoad-rules.workspace = true
+postgres = { version = "0.19", optional = true }
+postgres-native-tls = { version = "0.5", optional = true }
+native-tls = { version = "0.2", optional = true }
+mysql = { version = "25", default-features = false, features = ["minimal-rust", "native-tls"], optional = true }
+rusqlite = { version = "0.31", features = ["bundled"], optional = true }
+
+[dev-dependencies]
+rusqlite = { version = "0.31", features = ["bundled"] }
+serde_json.workspace = true

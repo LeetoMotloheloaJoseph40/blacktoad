@@ -46,6 +46,11 @@ pub enum BlackToadError {
         milestone: &'static str,
     },
 
+    /// A database connection or audit failure. The message never contains
+    /// secrets: callers scrub it before building this error.
+    #[error("{0}")]
+    Connection(String),
+
     #[error("failed to write output: {0}")]
     Output(#[from] std::io::Error),
 

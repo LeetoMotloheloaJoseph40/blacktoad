@@ -3,7 +3,6 @@ name = "blacktoad-core"
 description = "Shared types, errors, rule catalogue and input validation for BlackToad"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 

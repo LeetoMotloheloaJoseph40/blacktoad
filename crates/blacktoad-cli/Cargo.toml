@@ -3,7 +3,6 @@ name = "blacktoad-cli"
 description = "BlackToad command-line application (builds blacktoad.exe on Windows)"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
@@ -12,6 +11,7 @@ name = "blacktoad"
 path = "src/main.rs"
 
 [dependencies]
+blacktoad-connectors.workspace = true
 blacktoad-core.workspace = true
 blacktoad-parser.workspace = true
 blacktoad-python.workspace = true
@@ -25,3 +25,4 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+rusqlite = { version = "0.31", features = ["bundled"] }

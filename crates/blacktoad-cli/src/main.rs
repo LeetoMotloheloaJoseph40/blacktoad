@@ -87,6 +87,22 @@ struct AuditArgs {
     /// variable so secrets stay out of shell history. Use a read-only account.
     #[arg(long, env = "BLACKTOAD_DATABASE_URL", hide_env_values = true)]
     url: String,
+
+    /// Output format
+    #[arg(long, value_enum, default_value_t = FormatArg::Text)]
+    format: FormatArg,
+
+    /// Exit with code 1 when a finding at or above this severity is reported
+    #[arg(long, value_enum, default_value_t = SeverityArg::Low)]
+    fail_on: SeverityArg,
+
+    /// Do not verify the server's TLS certificate or host name (not recommended)
+    #[arg(long)]
+    accept_invalid_certs: bool,
+
+    /// Connect without TLS if the server does not offer it (reported as a finding)
+    #[arg(long)]
+    allow_plaintext: bool,
 }
 
 #[derive(Args, Debug)]
@@ -327,13 +343,32 @@ fn scan_file(file: &SourceFile, dialect: Option<Dialect>, python: &mut PythonAna
 }
 
 fn audit(args: &AuditArgs, out: &mut dyn Write) -> Result<ExitStatus> {
-    let conn = connection::validate_connection(args.database.into(), &args.url)?;
-    blacktoad_report::write_banner(out)?;
-    writeln!(out, "Audit target")?;
-    writeln!(out, "  Database: {}", conn.database)?;
-    writeln!(out, "  Target:   {}\n", conn.redacted)?;
-    Err(BlackToadError::NotImplemented {
-        feature: "Live database auditing",
-        milestone: "Milestone 5",
-    })
+    let database: Dialect = args.database.into();
+    // Validates the URL shape and (for SQLite) that the file exists, without
+    // connecting. Errors from here on never contain the raw URL.
+    connection::validate_connection(database, &args.url)?;
+    let options = blacktoad_connectors::AuditOptions {
+        accept_invalid_certs: args.accept_invalid_certs,
+        allow_plaintext: args.allow_plaintext,
+    };
+    let report = blacktoad_connectors::audit(database, args.url.trim(), &options)
+        .map_err(BlackToadError::Connection)?;
+    let fail_on: Severity = args.fail_on.into();
+    let status = report.status(fail_on);
+
+    match args.format {
+        FormatArg::Text => {
+            blacktoad_report::write_banner(out)?;
+            blacktoad_report::write_audit(out, &report)?;
+            blacktoad_report::write_status(out, status, fail_on)?;
+        }
+        FormatArg::Json => {
+            writeln!(
+                out,
+                "{}",
+                blacktoad_report::audit_json(&report, status, fail_on)?
+            )?;
+        }
+    }
+    Ok(status.exit_status())
 }

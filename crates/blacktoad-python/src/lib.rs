@@ -13,6 +13,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -146,20 +147,37 @@ pub fn discover(explicit: Option<&Path>) -> Result<PythonRuntime, String> {
 struct HelperDir(PathBuf);
 
 impl HelperDir {
+    /// Creates a directory nobody else is using. The name carries a counter
+    /// as well as the process ID and a timestamp, and the directory is created
+    /// with `create_dir`, which fails if it already exists, so two helpers (for
+    /// example in parallel tests) can never share, or delete, each other's files.
     fn create() -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        fs::create_dir_all(&base)?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let root =
-            std::env::temp_dir().join(format!("blacktoad-py-{}-{nanos}", std::process::id()));
-        let pkg = root.join("blacktoad_analysis");
-        fs::create_dir_all(&pkg)?;
-        let dir = HelperDir(root);
-        fs::write(pkg.join("__init__.py"), INIT_PY)?;
-        fs::write(pkg.join("__main__.py"), MAIN_PY)?;
-        fs::write(pkg.join("analyzer.py"), ANALYZER_PY)?;
-        Ok(dir)
+        let mut last_error = None;
+        for _ in 0..16 {
+            let seq = NEXT.fetch_add(1, Ordering::SeqCst);
+            let root = base.join(format!("blacktoad-py-{}-{nanos}-{seq}", std::process::id()));
+            match fs::create_dir(&root) {
+                Ok(()) => {
+                    let dir = HelperDir(root);
+                    let pkg = dir.0.join("blacktoad_analysis");
+                    fs::create_dir(&pkg)?;
+                    fs::write(pkg.join("__init__.py"), INIT_PY)?;
+                    fs::write(pkg.join("__main__.py"), MAIN_PY)?;
+                    fs::write(pkg.join("analyzer.py"), ANALYZER_PY)?;
+                    return Ok(dir);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last_error = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| std::io::Error::other("cannot create a helper directory")))
     }
 }
 
@@ -438,6 +456,39 @@ mod tests {
             "{err:?}"
         );
         assert!(a.analyze("c.py", "x = 1\n").unwrap().sites.is_empty());
+    }
+
+    #[test]
+    fn many_helper_directories_created_at_once_never_collide() {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                thread::spawn(|| {
+                    (0..16)
+                        .map(|_| HelperDir::create().unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let dirs: Vec<HelperDir> = handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+        let mut paths: Vec<_> = dirs.iter().map(|d| d.0.clone()).collect();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 128, "two helpers shared a directory");
+        for d in &dirs {
+            assert!(d.0.join("blacktoad_analysis").join("analyzer.py").is_file());
+        }
+    }
+
+    #[test]
+    fn dropping_one_helper_directory_does_not_affect_another() {
+        let a = HelperDir::create().unwrap();
+        let b = HelperDir::create().unwrap();
+        let b_file = b.0.join("blacktoad_analysis").join("analyzer.py");
+        drop(a);
+        assert!(b_file.is_file());
     }
 
     #[test]

@@ -144,11 +144,19 @@ pub fn audit(url: &str, options: &AuditOptions) -> Result<AuditReport, String> {
     config
         .application_name("blacktoad-audit")
         .connect_timeout(Duration::from_secs(10));
-    let local = is_loopback(&host_of(url))
-        || config
-            .get_hosts()
-            .iter()
-            .any(|h| matches!(h, Host::Unix(_)));
+    let local = is_loopback(&host_of(url)) || {
+        #[cfg(unix)]
+        {
+            config
+                .get_hosts()
+                .iter()
+                .any(|h| matches!(h, Host::Unix(_)))
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
 
     let mut builder = TlsConnector::builder();
     if options.accept_invalid_certs {
